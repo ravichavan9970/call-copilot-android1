@@ -1,0 +1,227 @@
+package com.callcopilot.app.ai
+
+import com.callcopilot.app.data.AnswerLanguage
+import com.callcopilot.app.data.AnswerMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+data class StreamResult(
+    val fullText: String,
+    val firstTokenMs: Long?,
+    val totalMs: Long
+)
+
+data class ConnectionTestResult(
+    val ok: Boolean,
+    val message: String,
+    val latencyMs: Long? = null
+)
+
+class GeminiClient {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val activeCallRef = AtomicReference<Call?>(null)
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .build()
+
+    fun cancelActiveStream() {
+        activeCallRef.getAndSet(null)?.cancel()
+    }
+
+    suspend fun streamAnswer(
+        apiKey: String,
+        modelId: String,
+        question: String,
+        documentContext: String,
+        mode: AnswerMode,
+        language: AnswerLanguage,
+        customRoleContext: String,
+        recentHistory: List<Pair<String, String>>,
+        onDelta: (accumulatedText: String, firstTokenMs: Long) -> Unit
+    ): StreamResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw IllegalStateException("Please add your Gemini API key in Settings first.")
+        }
+        val cleanModel = GeminiPayloadBuilder.sanitizeModelId(modelId)
+        val startedAt = System.nanoTime()
+
+        val firstAttempt = executeStream(
+            apiKey = cleanKey,
+            modelId = cleanModel,
+            question = question,
+            documentContext = documentContext,
+            mode = mode,
+            language = language,
+            customRoleContext = customRoleContext,
+            recentHistory = recentHistory,
+            includeThinkingConfig = true,
+            startedAtNanos = startedAt,
+            onDelta = onDelta
+        )
+
+        if (firstAttempt != null) return@withContext firstAttempt
+
+        // Fallback once without thinkingConfig if a custom model rejects thinkingLevel.
+        executeStream(
+            apiKey = cleanKey,
+            modelId = cleanModel,
+            question = question,
+            documentContext = documentContext,
+            mode = mode,
+            language = language,
+            customRoleContext = customRoleContext,
+            recentHistory = recentHistory,
+            includeThinkingConfig = false,
+            startedAtNanos = startedAt,
+            onDelta = onDelta
+        ) ?: throw IOException("Gemini returned an unsupported request error for $cleanModel.")
+    }
+
+    private suspend fun executeStream(
+        apiKey: String,
+        modelId: String,
+        question: String,
+        documentContext: String,
+        mode: AnswerMode,
+        language: AnswerLanguage,
+        customRoleContext: String,
+        recentHistory: List<Pair<String, String>>,
+        includeThinkingConfig: Boolean,
+        startedAtNanos: Long,
+        onDelta: (accumulatedText: String, firstTokenMs: Long) -> Unit
+    ): StreamResult? {
+        val bodyJson = GeminiPayloadBuilder.buildRequestJson(
+            modelId = modelId,
+            question = question,
+            documentContext = documentContext,
+            mode = mode,
+            language = language,
+            customRoleContext = customRoleContext,
+            recentHistory = recentHistory,
+            includeThinkingConfig = includeThinkingConfig
+        )
+
+        val url = "$BASE_URL/v1beta/models/$modelId:streamGenerateContent?alt=sse"
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Accept", "text/event-stream")
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .build()
+
+        val call = client.newCall(request)
+        activeCallRef.getAndSet(call)?.cancel()
+
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errorBody = response.body?.string().orEmpty()
+                    if (includeThinkingConfig && response.code == 400 && errorBody.contains("thinking", ignoreCase = true)) {
+                        return null
+                    }
+                    throw IOException(GeminiPayloadBuilder.extractErrorMessage(response.code, errorBody))
+                }
+
+                val source = response.body?.source()
+                    ?: throw IOException("Gemini returned an empty response stream.")
+                val accumulated = StringBuilder()
+                var firstTokenMs: Long? = null
+
+                while (!source.exhausted()) {
+                    currentCoroutineContext().ensureActive()
+                    val line = source.readUtf8Line() ?: break
+                    val delta = GeminiPayloadBuilder.parseSseLine(line) ?: continue
+                    if (firstTokenMs == null) {
+                        firstTokenMs = ((System.nanoTime() - startedAtNanos) / 1_000_000L).coerceAtLeast(1L)
+                    }
+                    accumulated.append(delta)
+                    onDelta(accumulated.toString(), firstTokenMs)
+                }
+
+                val totalMs = ((System.nanoTime() - startedAtNanos) / 1_000_000L).coerceAtLeast(1L)
+                val finalText = accumulated.toString().trim()
+                if (finalText.isEmpty()) {
+                    throw IOException("No answer text was returned. Try rephrasing or switching models.")
+                }
+                return StreamResult(fullText = finalText, firstTokenMs = firstTokenMs, totalMs = totalMs)
+            }
+        } finally {
+            activeCallRef.compareAndSet(call, null)
+        }
+    }
+
+    suspend fun testConnection(apiKey: String, modelId: String): ConnectionTestResult =
+        withContext(Dispatchers.IO) {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isEmpty()) {
+                return@withContext ConnectionTestResult(false, "Enter your Gemini API key first.")
+            }
+            val cleanModel = GeminiPayloadBuilder.sanitizeModelId(modelId)
+            val startedAt = System.nanoTime()
+            val payload = JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", "Reply with OK.")))
+                        }
+                    )
+                )
+                put("generationConfig", JSONObject().put("maxOutputTokens", 16))
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$BASE_URL/v1beta/models/$cleanModel:generateContent")
+                .addHeader("x-goog-api-key", cleanKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            try {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    val latencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
+                    if (!response.isSuccessful) {
+                        return@withContext ConnectionTestResult(
+                            ok = false,
+                            message = GeminiPayloadBuilder.extractErrorMessage(response.code, body)
+                        )
+                    }
+                    ConnectionTestResult(
+                        ok = true,
+                        message = "Connected to $cleanModel (${latencyMs} ms)",
+                        latencyMs = latencyMs
+                    )
+                }
+            } catch (e: Exception) {
+                ConnectionTestResult(
+                    ok = false,
+                    message = e.message?.ifBlank { "Network error. Check internet connection." }
+                        ?: "Network error. Check internet connection."
+                )
+            }
+        }
+
+    companion object {
+        private const val BASE_URL = "https://generativelanguage.googleapis.com"
+    }
+}

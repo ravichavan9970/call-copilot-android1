@@ -1,0 +1,74 @@
+package com.callcopilot.app
+
+import com.callcopilot.app.ai.GeminiPayloadBuilder
+import com.callcopilot.app.data.AnswerLanguage
+import com.callcopilot.app.data.AnswerMode
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeminiPayloadBuilderTest {
+
+    @Test
+    fun flashLiteUsesMinimalThinkingAndOmitsDeprecatedSamplingFields() {
+        val raw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            question = "Explain your latest Android project",
+            documentContext = "=== DOCUMENT: resume.pdf ===\nBuilt Call Copilot in Kotlin.",
+            mode = AnswerMode.BULLETS,
+            language = AnswerLanguage.ENGLISH,
+            customRoleContext = "Android Engineer interview"
+        )
+        val json = JSONObject(raw)
+        val genConfig = json.getJSONObject("generationConfig")
+
+        assertEquals("MINIMAL", genConfig.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertFalse(genConfig.has("thinkingBudget"))
+        assertFalse(genConfig.has("temperature"))
+        assertFalse(genConfig.has("topP"))
+        assertFalse(genConfig.has("topK"))
+
+        val systemText = json.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(systemText.contains("bullet points"))
+        assertTrue(systemText.contains("Android Engineer interview"))
+        assertTrue(systemText.contains("UPLOADED DOCUMENTS"))
+    }
+
+    @Test
+    fun flash38UsesLowThinkingInsteadOfMinimal() {
+        assertEquals("LOW", GeminiPayloadBuilder.chooseThinkingLevel("gemini-3.8-flash"))
+        assertEquals("MINIMAL", GeminiPayloadBuilder.chooseThinkingLevel("gemini-3.1-flash-lite"))
+
+        val raw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.8-flash",
+            question = "Give me a detailed answer",
+            documentContext = "",
+            mode = AnswerMode.DETAILED,
+            language = AnswerLanguage.HINGLISH,
+            customRoleContext = ""
+        )
+        val genConfig = JSONObject(raw).getJSONObject("generationConfig")
+        assertEquals("LOW", genConfig.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertTrue(genConfig.getInt("maxOutputTokens") >= 1000)
+    }
+
+    @Test
+    fun sseParserExtractsTextAndSkipsThoughtParts() {
+        val sseWithThought = """data: {"candidates":[{"content":{"parts":[{"text":"internal plan","thought":true},{"text":"• Built Kotlin app"}]}}]}"""
+        assertEquals("• Built Kotlin app", GeminiPayloadBuilder.parseSseLine(sseWithThought))
+
+        assertNull(GeminiPayloadBuilder.parseSseLine("data: [DONE]"))
+        assertNull(GeminiPayloadBuilder.parseSseLine("event: ping"))
+        assertNull(GeminiPayloadBuilder.parseSseLine(""))
+    }
+
+    @Test
+    fun errorMessagesAreActionable() {
+        assertTrue(GeminiPayloadBuilder.extractErrorMessage(401, "{}").contains("API key"))
+        assertTrue(GeminiPayloadBuilder.extractErrorMessage(429, "{}").contains("Rate limit"))
+        assertTrue(GeminiPayloadBuilder.extractErrorMessage(404, "{}").contains("Model not found"))
+    }
+}

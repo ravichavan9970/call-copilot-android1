@@ -1,0 +1,134 @@
+package com.callcopilot.app.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class SecurePreferences(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadSettings(): AppSettings {
+        val apiKey = decryptApiKey(
+            prefs.getString(KEY_API_KEY_CIPHER, null),
+            prefs.getString(KEY_API_KEY_IV, null)
+        )
+        return AppSettings(
+            apiKey = apiKey,
+            modelId = prefs.getString(KEY_MODEL_ID, GeminiModelPreset.FLASH_35_LITE.modelId)
+                ?.ifBlank { GeminiModelPreset.FLASH_35_LITE.modelId }
+                ?: GeminiModelPreset.FLASH_35_LITE.modelId,
+            answerMode = AnswerMode.fromId(prefs.getString(KEY_ANSWER_MODE, AnswerMode.BULLETS.id)),
+            answerLanguage = AnswerLanguage.fromId(
+                prefs.getString(KEY_ANSWER_LANGUAGE, AnswerLanguage.MATCH_SPEAKER.id)
+            ),
+            speechLanguage = SpeechLanguage.fromTag(
+                prefs.getString(KEY_SPEECH_LANGUAGE, SpeechLanguage.ENGLISH_INDIA.tag)
+            ),
+            silenceTimeoutMs = prefs.getLong(KEY_SILENCE_TIMEOUT_MS, 1100L).coerceIn(800L, 2500L),
+            autoAnswer = prefs.getBoolean(KEY_AUTO_ANSWER, true),
+            customRoleContext = prefs.getString(KEY_CUSTOM_ROLE, "") ?: "",
+            tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false)
+        )
+    }
+
+    fun saveApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) {
+            prefs.edit()
+                .remove(KEY_API_KEY_CIPHER)
+                .remove(KEY_API_KEY_IV)
+                .apply()
+            return
+        }
+        val (cipherBase64, ivBase64) = encryptApiKey(trimmed)
+        prefs.edit()
+            .putString(KEY_API_KEY_CIPHER, cipherBase64)
+            .putString(KEY_API_KEY_IV, ivBase64)
+            .apply()
+    }
+
+    fun saveSettings(settings: AppSettings) {
+        saveApiKey(settings.apiKey)
+        prefs.edit()
+            .putString(KEY_MODEL_ID, settings.modelId.trim().ifBlank { GeminiModelPreset.FLASH_35_LITE.modelId })
+            .putString(KEY_ANSWER_MODE, settings.answerMode.id)
+            .putString(KEY_ANSWER_LANGUAGE, settings.answerLanguage.id)
+            .putString(KEY_SPEECH_LANGUAGE, settings.speechLanguage.tag)
+            .putLong(KEY_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs.coerceIn(800L, 2500L))
+            .putBoolean(KEY_AUTO_ANSWER, settings.autoAnswer)
+            .putString(KEY_CUSTOM_ROLE, settings.customRoleContext.trim())
+            .putBoolean(KEY_TIP_DISMISSED, settings.tipDismissed)
+            .apply()
+    }
+
+    fun setAnswerMode(mode: AnswerMode) {
+        prefs.edit().putString(KEY_ANSWER_MODE, mode.id).apply()
+    }
+
+    fun setTipDismissed(dismissed: Boolean) {
+        prefs.edit().putBoolean(KEY_TIP_DISMISSED, dismissed).apply()
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null)
+        if (existing is SecretKey) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun encryptApiKey(plainText: String): Pair<String, String> {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(encrypted, Base64.NO_WRAP) to
+            Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+    }
+
+    private fun decryptApiKey(cipherBase64: String?, ivBase64: String?): String {
+        if (cipherBase64.isNullOrBlank() || ivBase64.isNullOrBlank()) return ""
+        return try {
+            val cipherBytes = Base64.decode(cipherBase64, Base64.NO_WRAP)
+            val ivBytes = Base64.decode(ivBase64, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, ivBytes))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "call_copilot_prefs"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "call_copilot_api_key_aes"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+        private const val KEY_API_KEY_CIPHER = "api_key_cipher"
+        private const val KEY_API_KEY_IV = "api_key_iv"
+        private const val KEY_MODEL_ID = "model_id"
+        private const val KEY_ANSWER_MODE = "answer_mode"
+        private const val KEY_ANSWER_LANGUAGE = "answer_language"
+        private const val KEY_SPEECH_LANGUAGE = "speech_language"
+        private const val KEY_SILENCE_TIMEOUT_MS = "silence_timeout_ms"
+        private const val KEY_AUTO_ANSWER = "auto_answer"
+        private const val KEY_CUSTOM_ROLE = "custom_role_context"
+        private const val KEY_TIP_DISMISSED = "tip_dismissed"
+    }
+}
