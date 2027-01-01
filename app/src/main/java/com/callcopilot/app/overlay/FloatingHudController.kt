@@ -38,7 +38,8 @@ class FloatingHudController(
     private val onCycleMode: () -> Unit,
     private val onConfirmConsentAndStart: () -> Unit,
     private val onOpenApp: () -> Unit,
-    private val onClose: () -> Unit
+    private val onDismissTemporarily: () -> Unit,
+    private val onAttachStateChanged: (visible: Boolean, errorMessage: String?) -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -60,47 +61,117 @@ class FloatingHudController(
     private var answerText: TextView? = null
     private var latencyText: TextView? = null
 
-    fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
+    fun canDrawOverlays(): Boolean = try {
+        Settings.canDrawOverlays(context)
+    } catch (_: Exception) {
+        false
+    }
 
-    fun isShowing(): Boolean = rootView != null
+    fun isShowing(): Boolean {
+        val view = rootView ?: return false
+        return view.isAttachedToWindow
+    }
 
-    fun show(state: CopilotUiState) {
+    fun show(state: CopilotUiState, resetPosition: Boolean = false) {
         mainHandler.post {
-            if (!canDrawOverlays()) return@post
-            if (rootView == null) {
-                createAndAttach()
+            if (!canDrawOverlays()) {
+                cleanupDeadRef()
+                onAttachStateChanged(false, "Grant 'Display over other apps' permission in Settings to show the Floating HUD.")
+                return@post
             }
+
+            // Re-attach cleanly if the OS/OEM silently detached our overlay view.
+            val existing = rootView
+            if (existing != null && !existing.isAttachedToWindow) {
+                runCatching { windowManager.removeViewImmediate(existing) }
+                cleanupDeadRef()
+            }
+
+            if (rootView == null) {
+                val error = createAndAttach()
+                if (error != null) {
+                    onAttachStateChanged(false, error)
+                    return@post
+                }
+            } else if (resetPosition) {
+                resetToDefaultPosition()
+            } else {
+                clampToScreenBounds()
+            }
+
+            minimized = false
+            bodyContainer?.visibility = View.VISIBLE
+            minBtn?.text = "–"
             render(state)
+            onAttachStateChanged(isShowing(), null)
         }
     }
 
     fun update(state: CopilotUiState) {
         mainHandler.post {
-            if (rootView == null) return@post
+            val view = rootView ?: return@post
+            if (!view.isAttachedToWindow) {
+                cleanupDeadRef()
+                onAttachStateChanged(false, null)
+                return@post
+            }
             render(state)
         }
     }
 
     fun hide() {
         mainHandler.post {
-            val view = rootView ?: return@post
-            runCatching { windowManager.removeView(view) }
-            rootView = null
-            params = null
+            val view = rootView
+            if (view != null) {
+                runCatching { windowManager.removeView(view) }
+            }
+            cleanupDeadRef()
+            onAttachStateChanged(false, null)
+        }
+    }
+
+    private fun cleanupDeadRef() {
+        rootView = null
+        params = null
+    }
+
+    private fun resetToDefaultPosition() {
+        val lp = params ?: return
+        val view = rootView ?: return
+        val density = context.resources.displayMetrics.density
+        lp.x = 0
+        lp.y = (76 * density).toInt()
+        runCatching { windowManager.updateViewLayout(view, lp) }
+    }
+
+    private fun clampToScreenBounds() {
+        val lp = params ?: return
+        val view = rootView ?: return
+        val dm = context.resources.displayMetrics
+        val maxAbsX = ((dm.widthPixels - lp.width) / 2).coerceAtLeast(0)
+        val minY = (24 * dm.density).toInt()
+        val maxY = (dm.heightPixels - (84 * dm.density).toInt()).coerceAtLeast(minY)
+        val clampedX = lp.x.coerceIn(-maxAbsX, maxAbsX)
+        val clampedY = lp.y.coerceIn(minY, maxY)
+        if (clampedX != lp.x || clampedY != lp.y) {
+            lp.x = clampedX
+            lp.y = clampedY
+            runCatching { windowManager.updateViewLayout(view, lp) }
         }
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun createAndAttach() {
-        val density = context.resources.displayMetrics.density
-        val screenWidth = context.resources.displayMetrics.widthPixels
-        val hudWidth = (screenWidth * 0.90f).toInt().coerceAtMost((340 * density).toInt())
+    private fun createAndAttach(): String? {
+        val dm = context.resources.displayMetrics
+        val density = dm.density
+        val hudWidth = (dm.widthPixels * 0.90f).toInt().coerceAtMost((340 * density).toInt())
 
         val lp = WindowManager.LayoutParams(
             hudWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -111,7 +182,7 @@ class FloatingHudController(
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F00B1220"))
+                setColor(Color.parseColor("#F20B1220"))
                 cornerRadius = 16 * density
                 setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#2DD4BF"))
             }
@@ -182,7 +253,7 @@ class FloatingHudController(
         }
         minBtn = min
 
-        val close = makeActionPill("✕", "#3B1822", "#FB7185", density) { onClose() }
+        val close = makeActionPill("✕", "#3B1822", "#FB7185", density) { onDismissTemporarily() }
 
         header.addView(dot)
         header.addView(status)
@@ -192,13 +263,13 @@ class FloatingHudController(
         header.addView(min)
         header.addView(close)
 
-        // Enable dragging the HUD via header bar
+        // Enable dragging the HUD via header bar with strict screen-bounds clamping.
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
-        val touchSlop = (6 * density)
+        val touchSlop = 6 * density
         header.setOnTouchListener { _, event ->
             val currentParams = params ?: return@setOnTouchListener false
             when (event.action) {
@@ -215,8 +286,12 @@ class FloatingHudController(
                     val dy = event.rawY - touchY
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) moved = true
                     if (moved) {
-                        currentParams.x = initialX + dx.toInt()
-                        currentParams.y = (initialY + dy.toInt()).coerceAtLeast(0)
+                        val metrics = context.resources.displayMetrics
+                        val maxAbsX = ((metrics.widthPixels - currentParams.width) / 2).coerceAtLeast(0)
+                        val minY = (24 * metrics.density).toInt()
+                        val maxY = (metrics.heightPixels - (84 * metrics.density).toInt()).coerceAtLeast(minY)
+                        currentParams.x = (initialX + dx.toInt()).coerceIn(-maxAbsX, maxAbsX)
+                        currentParams.y = (initialY + dy.toInt()).coerceIn(minY, maxY)
                         runCatching { windowManager.updateViewLayout(container, currentParams) }
                     }
                     true
@@ -311,13 +386,27 @@ class FloatingHudController(
         container.addView(header)
         container.addView(body)
 
-        try {
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                onAttachStateChanged(true, null)
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                if (rootView === v) {
+                    cleanupDeadRef()
+                    onAttachStateChanged(false, null)
+                }
+            }
+        })
+
+        return try {
             windowManager.addView(container, lp)
             rootView = container
             params = lp
-        } catch (_: Exception) {
-            rootView = null
-            params = null
+            null
+        } catch (e: Exception) {
+            cleanupDeadRef()
+            "Could not display Floating HUD: ${e.message ?: "Check overlay permission in phone Settings."}"
         }
     }
 
@@ -329,13 +418,11 @@ class FloatingHudController(
             else -> "#64748B"
         }
         statusDot?.background = roundedBg(activeColor, 4 * density)
-        statusText?.text = buildString {
-            when {
-                state.isListening && state.effectsStatus.aecActive -> append("Live · AEC")
-                state.isListening -> append("Live")
-                state.callStatus == CallStatus.ACTIVE -> append("Call Active")
-                else -> append("Paused")
-            }
+        statusText?.text = when {
+            state.isListening && state.effectsStatus.aecActive -> "Live · AEC"
+            state.isListening -> "Live"
+            state.callStatus == CallStatus.ACTIVE -> "Call Active"
+            else -> "Paused"
         }
 
         if (state.isSpeakerphoneOn) {

@@ -21,6 +21,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAnswerMode(mode: AnswerMode) = engine.selectAnswerMode(mode)
     fun dismissTipBanner() = engine.dismissTipBanner()
     fun toggleFloatingHud() = engine.toggleFloatingHud()
+    fun markPendingAutoShowHud() = engine.markPendingAutoShowHud()
     fun setIgnoreOwnVoiceQuick(enabled: Boolean) = engine.setIgnoreOwnVoiceQuick(enabled)
     fun setQuestionsOnlyQuick(enabled: Boolean) = engine.setQuestionsOnlyQuick(enabled)
     fun saveSettings(updated: AppSettings) = engine.saveSettings(updated)

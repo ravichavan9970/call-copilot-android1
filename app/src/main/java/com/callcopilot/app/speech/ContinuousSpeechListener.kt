@@ -8,6 +8,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import java.util.concurrent.atomic.AtomicLong
 
 class ContinuousSpeechListener(
     private val context: Context,
@@ -18,7 +19,9 @@ class ContinuousSpeechListener(
     private val onFatalError: (String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val sessionGen = AtomicLong(0L)
     private var recognizer: SpeechRecognizer? = null
+    @Volatile
     private var isListening = false
     private var languageTag: String = "en-IN"
     private var silenceTimeoutMs: Long = 1100L
@@ -31,16 +34,20 @@ class ContinuousSpeechListener(
     }
 
     fun start(languageTag: String, silenceTimeoutMs: Long) {
+        val myGen = sessionGen.incrementAndGet()
         this.languageTag = languageTag
         this.silenceTimeoutMs = silenceTimeoutMs.coerceIn(800L, 2500L)
         this.consecutiveErrors = 0
+        this.isListening = true
+        mainHandler.removeCallbacks(restartRunnable)
 
         mainHandler.post {
+            if (sessionGen.get() != myGen || !isListening) return@post
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                isListening = false
                 onFatalError("Speech recognition service is not available on this device. Install or enable Google Speech Services.")
                 return@post
             }
-            isListening = true
             onStatusChanged("Listening...")
             ensureRecognizer()
             beginRecognitionSession()
@@ -48,9 +55,12 @@ class ContinuousSpeechListener(
     }
 
     fun stop(notifyStatus: Boolean = true) {
+        val myGen = sessionGen.incrementAndGet()
         isListening = false
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.post {
+            // Do not cancel or overwrite status if a newer start() already happened.
+            if (sessionGen.get() != myGen) return@post
             try {
                 recognizer?.cancel()
             } catch (_: Exception) {
@@ -61,6 +71,7 @@ class ContinuousSpeechListener(
     }
 
     fun destroy() {
+        sessionGen.incrementAndGet()
         isListening = false
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.post {
@@ -104,7 +115,7 @@ class ContinuousSpeechListener(
                 }
             }
             recognizer?.startListening(intent)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             scheduleRestart(700L)
         }
     }

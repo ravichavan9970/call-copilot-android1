@@ -83,6 +83,12 @@ class CopilotEngine(private val application: Application) {
 
     private var answerJob: Job? = null
     private var speakerPollJob: Job? = null
+    private var serviceWatchdogJob: Job? = null
+    private val sessionToken = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var servicePromotedForToken: Long = -1L
+    @Volatile
+    private var pendingAutoShowHud: Boolean = false
     private var previousCallStatus: CallStatus = CallStatus.IDLE
 
     private val callStateMonitor = CallStateMonitor(application) { newStatus ->
@@ -105,8 +111,16 @@ class CopilotEngine(private val application: Application) {
         onOpenApp = {
             openMainActivity()
         },
-        onClose = {
-            hideFloatingHud()
+        onDismissTemporarily = {
+            dismissHudTemporarily()
+        },
+        onAttachStateChanged = { visible, errorMsg ->
+            _uiState.update { current ->
+                current.copy(
+                    isHudVisible = visible,
+                    errorMessage = errorMsg ?: current.errorMessage
+                )
+            }
         }
     )
 
@@ -182,20 +196,52 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
+    fun currentSessionToken(): Long = sessionToken.get()
+
+    fun markServicePromoted() {
+        servicePromotedForToken = sessionToken.get()
+        serviceWatchdogJob?.cancel()
+    }
+
+    fun onForegroundServiceFailed(reason: String) {
+        serviceWatchdogJob?.cancel()
+        _uiState.update { it.copy(infoMessage = reason) }
+        // Fall back to direct in-app capture so Start Live Listening still works.
+        if (_uiState.value.isSessionActive && !_uiState.value.isListening) {
+            startCaptureInternal()
+        }
+    }
+
+    fun markPendingAutoShowHud() {
+        pendingAutoShowHud = true
+    }
+
     fun refreshPermissionsAndAudioState() {
         val hasPhone = callStateMonitor.hasPhoneStatePermission()
         val hasOverlay = hudController.canDrawOverlays()
         val speakerOn = callStateMonitor.isSpeakerphoneOn()
+        val showingNow = hudController.isShowing()
         _uiState.update {
             it.copy(
                 hasPhoneStatePermission = hasPhone,
                 hasOverlayPermission = hasOverlay,
                 isSpeakerphoneOn = speakerOn,
-                isHudVisible = hudController.isShowing()
+                isHudVisible = showingNow
             )
         }
         if (hasPhone && _uiState.value.settings.autoDetectCalls) {
             callStateMonitor.start()
+        }
+        // Automatically enable & show HUD right after the user returns from granting overlay permission.
+        if (hasOverlay && pendingAutoShowHud) {
+            pendingAutoShowHud = false
+            val updated = _uiState.value.settings.copy(floatingHudEnabled = true)
+            prefs.setFloatingHudEnabled(true)
+            _uiState.update { it.copy(settings = updated) }
+            hudController.show(_uiState.value, resetPosition = true)
+        } else if (hasOverlay && _uiState.value.settings.floatingHudEnabled && _uiState.value.isListening && !showingNow) {
+            // Recover automatically if the OS/OEM silently killed the overlay while listening.
+            hudController.show(_uiState.value, resetPosition = false)
         }
     }
 
@@ -208,6 +254,12 @@ class CopilotEngine(private val application: Application) {
                     val spk = callStateMonitor.isSpeakerphoneOn()
                     if (spk != state.isSpeakerphoneOn) {
                         _uiState.update { it.copy(isSpeakerphoneOn = spk) }
+                    }
+                    // Self-heal Floating HUD if the OS detached it mid-session.
+                    if (state.isListening && state.settings.floatingHudEnabled &&
+                        hudController.canDrawOverlays() && !hudController.isShowing()
+                    ) {
+                        hudController.show(_uiState.value, resetPosition = false)
                     }
                 }
                 delay(1500L)
@@ -247,8 +299,7 @@ class CopilotEngine(private val application: Application) {
                     )
                 }
                 if (state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
-                    hudController.show(_uiState.value)
-                    _uiState.update { it.copy(isHudVisible = true) }
+                    hudController.show(_uiState.value, resetPosition = false)
                 }
             }
 
@@ -269,25 +320,46 @@ class CopilotEngine(private val application: Application) {
     }
 
     fun startListeningFromForeground() {
+        val token = sessionToken.incrementAndGet()
+        servicePromotedForToken = -1L
         val state = _uiState.value
+
         _uiState.update {
             it.copy(
                 isSessionActive = true,
                 needsCallConsentPrompt = false,
                 errorMessage = null,
-                listenerStatus = "Starting microphone service..."
+                listenerStatus = "Starting microphone..."
             )
         }
-        CallCopilotService.startService(application)
+
+        val startedService = CallCopilotService.startService(application, token)
+        if (!startedService) {
+            // Fall back cleanly to direct in-app capture if OEM/OS blocked startForegroundService.
+            _uiState.update {
+                it.copy(infoMessage = "Background service blocked by system; listening inside app.")
+            }
+            startCaptureInternal()
+        } else {
+            // Watchdog: if the service does not bind/promote within 1.2s, start capture directly.
+            serviceWatchdogJob?.cancel()
+            serviceWatchdogJob = scope.launch {
+                delay(1200L)
+                if (sessionToken.get() == token && servicePromotedForToken != token &&
+                    _uiState.value.isSessionActive && !_uiState.value.isListening
+                ) {
+                    startCaptureInternal()
+                }
+            }
+        }
+
         if (state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
-            hudController.show(_uiState.value)
-            _uiState.update { it.copy(isHudVisible = true) }
+            hudController.show(_uiState.value, resetPosition = false)
         }
     }
 
     internal fun startCaptureInternal() {
         val state = _uiState.value
-        if (state.isListening) return
         _uiState.update {
             it.copy(
                 isSessionActive = true,
@@ -299,14 +371,14 @@ class CopilotEngine(private val application: Application) {
         }
         when (state.settings.audioEngineMode) {
             AudioCaptureEngineMode.GEMINI_AUDIO_VAD -> {
-                speechListener.stop()
+                speechListener.stop(notifyStatus = false)
                 audioRecordEngine.start(
                     enableAecAndNs = state.settings.enableAecAndNs,
                     silenceTimeoutMs = state.settings.silenceTimeoutMs
                 )
             }
             AudioCaptureEngineMode.ANDROID_SPEECH_RECOGNIZER -> {
-                audioRecordEngine.stop()
+                audioRecordEngine.stop(notifyStatus = false)
                 speechListener.start(
                     languageTag = state.settings.speechLanguage.tag,
                     silenceTimeoutMs = state.settings.silenceTimeoutMs
@@ -316,6 +388,7 @@ class CopilotEngine(private val application: Application) {
     }
 
     fun pauseListening(statusText: String = "Paused") {
+        serviceWatchdogJob?.cancel()
         audioRecordEngine.stop(notifyStatus = false)
         speechListener.stop(notifyStatus = false)
         _uiState.update {
@@ -341,7 +414,7 @@ class CopilotEngine(private val application: Application) {
         if (_uiState.value.isSessionActive) {
             startCaptureInternal()
         } else {
-            openMainActivity()
+            openMainActivity(autoPromptStart = true)
         }
     }
 
@@ -355,12 +428,16 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
-    fun stopSession() {
+    fun stopSession(fromService: Boolean = false) {
+        val stopToken = sessionToken.incrementAndGet()
+        serviceWatchdogJob?.cancel()
         // Keep any already-in-flight answer streaming cleanly instead of cutting it off mid-sentence.
         audioRecordEngine.stop(notifyStatus = false)
         speechListener.stop(notifyStatus = false)
         hudController.hide()
-        CallCopilotService.stopService(application)
+        if (!fromService) {
+            CallCopilotService.stopService(application, stopToken)
+        }
         _uiState.update {
             it.copy(
                 isSessionActive = false,
@@ -384,8 +461,25 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
+    fun forceShowFloatingHud() {
+        if (!hudController.canDrawOverlays()) {
+            _uiState.update {
+                it.copy(
+                    hasOverlayPermission = false,
+                    infoMessage = "Grant 'Display over other apps' permission in Settings to show the Floating HUD."
+                )
+            }
+            return
+        }
+        val updated = _uiState.value.settings.copy(floatingHudEnabled = true)
+        prefs.setFloatingHudEnabled(true)
+        _uiState.update { it.copy(settings = updated, hasOverlayPermission = true, errorMessage = null) }
+        hudController.show(_uiState.value, resetPosition = true)
+    }
+
     fun toggleFloatingHud() {
         if (!hudController.canDrawOverlays()) {
+            pendingAutoShowHud = true
             _uiState.update {
                 it.copy(
                     hasOverlayPermission = false,
@@ -397,10 +491,18 @@ class CopilotEngine(private val application: Application) {
         if (hudController.isShowing()) {
             hideFloatingHud()
         } else {
-            val updated = _uiState.value.settings.copy(floatingHudEnabled = true)
-            prefs.setFloatingHudEnabled(true)
-            hudController.show(_uiState.value.copy(settings = updated))
-            _uiState.update { it.copy(settings = updated, isHudVisible = true, hasOverlayPermission = true) }
+            forceShowFloatingHud()
+        }
+    }
+
+    /** Called by the HUD's ✕ button: closes right now without disabling auto-show for future calls. */
+    private fun dismissHudTemporarily() {
+        hudController.hide()
+        _uiState.update {
+            it.copy(
+                isHudVisible = false,
+                infoMessage = if (it.isSessionActive) "HUD hidden — pull down notification & tap HUD to bring it back." else null
+            )
         }
     }
 
@@ -705,20 +807,19 @@ class CopilotEngine(private val application: Application) {
             callStateMonitor.stop()
         }
 
-        if (updated.floatingHudEnabled && hudController.canDrawOverlays()) {
-            hudController.show(_uiState.value.copy(settings = updated))
-        } else if (!updated.floatingHudEnabled && hudController.isShowing()) {
-            hudController.hide()
-        }
-
         _uiState.update {
             it.copy(
                 settings = updated,
-                isHudVisible = hudController.isShowing(),
                 hasOverlayPermission = hudController.canDrawOverlays(),
                 infoMessage = "Settings saved on this device.",
                 errorMessage = null
             )
+        }
+
+        if (updated.floatingHudEnabled && hudController.canDrawOverlays()) {
+            hudController.show(_uiState.value, resetPosition = true)
+        } else if (!updated.floatingHudEnabled && hudController.isShowing()) {
+            hudController.hide()
         }
 
         // If the user switched audio engine or AEC while actively listening, seamlessly restart capture.

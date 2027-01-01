@@ -35,14 +35,24 @@ class CallCopilotService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         engine = (application as CallCopilotApp).copilotEngine
         ensureNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        val token = intent?.getLongExtra(EXTRA_SESSION_TOKEN, -1L) ?: -1L
+
+        when (action) {
             ACTION_STOP -> {
-                engine.stopSession()
+                // Ignore stale ACTION_STOP intents queued before a newer Start Listening tap.
+                if (token > 0L && token < engine.currentSessionToken()) {
+                    return START_STICKY
+                }
+                engine.stopSession(fromService = true)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                isServiceRunning = false
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -52,12 +62,22 @@ class CallCopilotService : Service() {
             ACTION_RESUME -> {
                 engine.resumeListening()
             }
-            ACTION_TOGGLE_HUD -> {
-                engine.toggleFloatingHud()
+            ACTION_SHOW_HUD -> {
+                engine.forceShowFloatingHud()
             }
             ACTION_START -> {
-                promoteToForeground(engine.uiState.value)
-                engine.startCaptureInternal()
+                if (token > 0L && token < engine.currentSessionToken()) {
+                    return START_STICKY
+                }
+                val promoted = promoteToForeground(engine.uiState.value)
+                if (promoted) {
+                    engine.markServicePromoted()
+                    engine.startCaptureInternal()
+                } else {
+                    isServiceRunning = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
             else -> {
                 promoteToForeground(engine.uiState.value)
@@ -69,7 +89,7 @@ class CallCopilotService : Service() {
             serviceScope.launch {
                 engine.uiState
                     .distinctUntilChangedBy {
-                        "${it.isListening}|${it.listenerStatus}|${it.callStatus}|${it.isSpeakerphoneOn}|${it.needsCallConsentPrompt}"
+                        "${it.isListening}|${it.listenerStatus}|${it.callStatus}|${it.isSpeakerphoneOn}|${it.needsCallConsentPrompt}|${it.isHudVisible}"
                     }
                     .collect { state ->
                         if (state.isSessionActive) {
@@ -81,23 +101,24 @@ class CallCopilotService : Service() {
         return START_STICKY
     }
 
-    private fun promoteToForeground(state: CopilotUiState) {
+    private fun promoteToForeground(state: CopilotUiState): Boolean {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
             0
         }
-        try {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(state), type)
-        } catch (_: Exception) {
-            engine.reportError("Could not start microphone service. Please open Call Copilot and tap Start Listening again.")
-            stopSelf()
+            true
+        } catch (e: Exception) {
+            engine.onForegroundServiceFailed("Background mic service blocked (${e.javaClass.simpleName}). Running in-app fallback.")
+            false
         }
     }
 
     private fun updateNotification(state: CopilotUiState) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(state))
+        runCatching { nm.notify(NOTIFICATION_ID, buildNotification(state)) }
     }
 
     private fun buildNotification(state: CopilotUiState): Notification {
@@ -124,10 +145,16 @@ class CallCopilotService : Service() {
             ).build()
         }
 
+        val showHudAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_view,
+            "HUD",
+            serviceActionIntent(ACTION_SHOW_HUD, 4)
+        ).build()
+
         val stopAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_close_clear_cancel,
             "Stop",
-            serviceActionIntent(ACTION_STOP, 3)
+            serviceActionIntent(ACTION_STOP, 3, engine.currentSessionToken())
         ).build()
 
         val title = when {
@@ -153,12 +180,16 @@ class CallCopilotService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openAppIntent)
             .addAction(pauseOrResumeAction)
+            .addAction(showHudAction)
             .addAction(stopAction)
             .build()
     }
 
-    private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(this, CallCopilotService::class.java).setAction(action)
+    private fun serviceActionIntent(action: String, requestCode: Int, sessionToken: Long = -1L): PendingIntent {
+        val intent = Intent(this, CallCopilotService::class.java).apply {
+            this.action = action
+            if (sessionToken > 0L) putExtra(EXTRA_SESSION_TOKEN, sessionToken)
+        }
         return PendingIntent.getService(
             this,
             requestCode,
@@ -182,6 +213,7 @@ class CallCopilotService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -195,16 +227,33 @@ class CallCopilotService : Service() {
         const val ACTION_START = "com.callcopilot.app.action.START"
         const val ACTION_PAUSE = "com.callcopilot.app.action.PAUSE"
         const val ACTION_RESUME = "com.callcopilot.app.action.RESUME"
+        const val ACTION_SHOW_HUD = "com.callcopilot.app.action.SHOW_HUD"
         const val ACTION_STOP = "com.callcopilot.app.action.STOP"
-        const val ACTION_TOGGLE_HUD = "com.callcopilot.app.action.TOGGLE_HUD"
+        const val EXTRA_SESSION_TOKEN = "extra_session_token"
 
-        fun startService(context: Context) {
-            val intent = Intent(context, CallCopilotService::class.java).setAction(ACTION_START)
-            ContextCompat.startForegroundService(context, intent)
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        fun startService(context: Context, sessionToken: Long): Boolean {
+            val intent = Intent(context, CallCopilotService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_SESSION_TOKEN, sessionToken)
+            }
+            return try {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
-        fun stopService(context: Context) {
-            val intent = Intent(context, CallCopilotService::class.java).setAction(ACTION_STOP)
+        fun stopService(context: Context, sessionToken: Long) {
+            if (!isServiceRunning) return
+            val intent = Intent(context, CallCopilotService::class.java).apply {
+                action = ACTION_STOP
+                putExtra(EXTRA_SESSION_TOKEN, sessionToken)
+            }
             runCatching { context.startService(intent) }
         }
     }

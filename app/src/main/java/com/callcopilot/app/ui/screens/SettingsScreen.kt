@@ -358,6 +358,22 @@ fun SettingsScreen(
                 } else {
                     Text("Overlay permission granted.", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
                 }
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val appInfo = Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(appInfo)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Text("App Info (Set Battery → Unrestricted)", color = TextSecondary, fontSize = 12.sp)
+                }
             }
         }
 

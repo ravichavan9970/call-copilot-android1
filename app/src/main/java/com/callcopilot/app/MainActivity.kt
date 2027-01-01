@@ -168,7 +168,10 @@ private fun CallCopilotRoot(
         }
     }
 
+    var askedNotifOnce by remember { mutableStateOf(false) }
+
     val openOverlaySettings: () -> Unit = {
+        viewModel.markPendingAutoShowHud()
         runCatching {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -185,10 +188,11 @@ private fun CallCopilotRoot(
         ) {
             needed += Manifest.permission.RECORD_AUDIO
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        if (!askedNotifOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            askedNotifOnce = true
             needed += Manifest.permission.POST_NOTIFICATIONS
         }
         if (needed.isEmpty()) {

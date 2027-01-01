@@ -38,7 +38,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -173,7 +173,7 @@ fun LiveScreen(
                     StatusBadgePill(
                         text = if (state.isSpeakerphoneOn) "Speakerphone ON" else "Speakerphone OFF",
                         tint = if (state.isSpeakerphoneOn) EmeraldOk else AmberWarn,
-                        icon = Icons.Filled.VolumeUp
+                        icon = Icons.AutoMirrored.Filled.VolumeUp
                     )
                     if (state.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) {
                         val aecLabel = when {
