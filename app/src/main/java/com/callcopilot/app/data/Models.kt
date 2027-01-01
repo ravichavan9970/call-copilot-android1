@@ -9,33 +9,34 @@ enum class AnswerMode(
     BULLETS(
         id = "bullets",
         label = "Bullets",
-        shortDescription = "3–5 crisp points you can glance at fast",
+        shortDescription = "3–5 crisp first-person talking points",
         instruction = """
-            Format strictly as 3 to 5 ultra-concise bullet points (start each line with "• ").
-            Keep each bullet under 18 words so the user can glance at it during a live call.
-            Lead immediately with the strongest direct answer—no intro or closing fluff.
+            Format strictly as 3 to 5 crisp, first-person spoken talking points (start each line with "• ").
+            Write as the candidate speaking directly ("I built...", "I designed...", "I worked on...") — under 22 words per bullet.
+            Lead immediately with the strongest point. No headings, no labels like "Direct summary:", no closing AI filler.
         """.trimIndent()
     ),
     PARAGRAPH(
         id = "paragraph",
         label = "Paragraph",
-        shortDescription = "Natural 2–4 sentence spoken reply",
+        shortDescription = "Smooth spoken 3–4 sentence interview reply",
         instruction = """
-            Write a single short, natural spoken-style paragraph (2 to 4 sentences, under 75 words).
-            Phrase it in first person if the uploaded document is the user's resume so it can be read smoothly.
-            No headings, no markdown clutter, no intro filler.
+            Write one polished, natural first-person spoken paragraph (3 to 4 sentences, around 65 to 100 words) ready to say aloud to an interviewer.
+            Sound confident, clear, and conversational.
+            No headings, no bullets, no markdown clutter, no meta-labels, and no closing AI prompts.
         """.trimIndent()
     ),
     DETAILED(
         id = "detailed",
         label = "Detailed",
-        shortDescription = "Structured answer with examples & key metrics",
+        shortDescription = "Polished, in-depth first-person interview answer",
         instruction = """
-            Provide a well-structured detailed answer with:
-            • Direct summary (1–2 sentences)
-            • Key supporting points or concrete examples/metrics from the uploaded document (3–5 bullets)
-            • One short follow-up or clarification tip at the end.
-            Stay clear, accurate, and easy to scan.
+            Write a polished, professional, detailed first-person interview response (around 150 to 230 words) ready to speak aloud directly to the interviewer:
+            • Open directly with a strong 1–2 sentence overview of my experience and core focus.
+            • Follow with 3 to 5 concise, high-impact points or short paragraphs covering real projects, architecture, cloud/security, ownership, monitoring, and tech stack from the document — written naturally in first person ("I built...", "I designed...", "I implemented...").
+            • Close with one confident natural sentence (e.g. "I'd be happy to walk through any part of that architecture or implementation in more detail.").
+            NEVER include meta-labels like "Direct summary:", "Key supporting points:", "concrete details from the uploaded document:", or "Follow-up tip:".
+            NEVER ask AI assistant questions like "Would you like to dive deeper into how he...?".
         """.trimIndent()
     );
 

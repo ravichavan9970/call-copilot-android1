@@ -32,9 +32,10 @@ class GeminiPayloadBuilderTest {
         assertFalse(genConfig.has("topK"))
 
         val systemText = json.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
-        assertTrue(systemText.contains("bullet points"))
+        assertTrue(systemText.contains("first person"))
+        assertTrue(systemText.contains("NEVER mention the candidate's own name"))
+        assertTrue(systemText.contains("Direct summary:"))
         assertTrue(systemText.contains("Android Engineer interview"))
-        assertTrue(systemText.contains("UPLOADED DOCUMENTS"))
     }
 
     @Test
