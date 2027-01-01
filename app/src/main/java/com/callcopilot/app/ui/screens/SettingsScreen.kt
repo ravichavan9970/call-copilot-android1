@@ -254,8 +254,8 @@ fun SettingsScreen(
                 }
 
                 SettingSwitchRow(
-                    title = "Hardware AEC + Noise Suppression",
-                    subtitle = "Uses VOICE_COMMUNICATION source with AcousticEchoCanceler & NoiseSuppressor.",
+                    title = "Hardware AEC (Echo Canceler)",
+                    subtitle = "KEEP OFF for speakerphone calls! Turning AEC ON erases the caller's voice from the speaker. Only enable when using headphones or talking near the mic.",
                     checked = enableAecAndNs,
                     onCheckedChange = { enableAecAndNs = it }
                 )
@@ -290,7 +290,7 @@ fun SettingsScreen(
                     Slider(
                         value = silenceTimeoutMs.toFloat(),
                         onValueChange = { silenceTimeoutMs = it.toLong() },
-                        valueRange = 700f..2500f,
+                        valueRange = 650f..2500f,
                         colors = SliderDefaults.colors(
                             thumbColor = TealAccent,
                             activeTrackColor = TealAccent,

@@ -158,9 +158,10 @@ class CallCopilotService : Service() {
         ).build()
 
         val title = when {
+            state.effectsStatus.micSilencedByOs -> "Mic muted by Android during call"
             state.needsCallConsentPrompt && !state.isListening -> "Call detected — Confirm consent"
             state.isListening && state.effectsStatus.aecActive -> "Call Copilot Listening (AEC On)"
-            state.isListening -> "Call Copilot Listening"
+            state.isListening -> "Call Copilot Listening (Caller Mode)"
             else -> "Call Copilot Paused"
         }
 

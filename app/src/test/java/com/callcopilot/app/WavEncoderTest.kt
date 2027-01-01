@@ -35,4 +35,17 @@ class WavEncoderTest {
             assertEquals(samples[i], buf.getShort(44 + i * 2))
         }
     }
+
+    @Test
+    fun normalizesQuietSpeakerphoneAudioAndPreservesSilence() {
+        val quiet = shortArrayOf(0, 600, -600, 1200, -1200)
+        val boosted = WavEncoder.normalizeGain(quiet)
+        // Peak 1200 should be boosted up to 6x (7200)
+        assertEquals(7200.toShort(), boosted[3])
+        assertEquals((-7200).toShort(), boosted[4])
+
+        val silence = shortArrayOf(0, 10, -10, 0)
+        val untouched = WavEncoder.normalizeGain(silence)
+        assertEquals(10.toShort(), untouched[1])
+    }
 }

@@ -125,6 +125,7 @@ class CopilotEngine(private val application: Application) {
     )
 
     private val audioRecordEngine = AudioRecordEngine(
+        context = application,
         scope = scope,
         onUtteranceReady = { wavBytes, durationMs ->
             handleVadUtterance(wavBytes, durationMs)
@@ -136,7 +137,19 @@ class CopilotEngine(private val application: Application) {
             _uiState.update { it.copy(isSpeakingDetected = speaking) }
         },
         onEffectsStatus = { effects ->
-            _uiState.update { it.copy(effectsStatus = effects) }
+            _uiState.update { current ->
+                val silencedWarning = if (effects.micSilencedByOs) {
+                    "Your phone muted the mic during this active call (Android OS restriction). Put the call on a second phone/laptop speaker near this mic, or use VoIP/WebRTC."
+                } else if (current.errorMessage?.startsWith("Your phone muted the mic") == true) {
+                    null
+                } else {
+                    current.errorMessage
+                }
+                current.copy(
+                    effectsStatus = effects,
+                    errorMessage = silencedWarning
+                )
+            }
         },
         onStatusChanged = { status ->
             _uiState.update { it.copy(listenerStatus = status) }

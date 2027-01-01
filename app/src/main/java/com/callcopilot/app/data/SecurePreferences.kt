@@ -30,14 +30,14 @@ class SecurePreferences(context: Context) {
             speechLanguage = SpeechLanguage.fromTag(
                 prefs.getString(KEY_SPEECH_LANGUAGE, SpeechLanguage.ENGLISH_INDIA.tag)
             ),
-            silenceTimeoutMs = prefs.getLong(KEY_SILENCE_TIMEOUT_MS, 1000L).coerceIn(700L, 2500L),
+            silenceTimeoutMs = prefs.getLong(KEY_SILENCE_TIMEOUT_MS, 900L).coerceIn(650L, 2500L),
             autoAnswer = prefs.getBoolean(KEY_AUTO_ANSWER, true),
             customRoleContext = prefs.getString(KEY_CUSTOM_ROLE, "") ?: "",
             tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false),
             audioEngineMode = AudioCaptureEngineMode.fromId(
                 prefs.getString(KEY_AUDIO_ENGINE_MODE, AudioCaptureEngineMode.GEMINI_AUDIO_VAD.id)
             ),
-            enableAecAndNs = prefs.getBoolean(KEY_ENABLE_AEC_NS, true),
+            enableAecAndNs = prefs.getBoolean(KEY_ENABLE_SPEAKER_AEC, false),
             questionsOnly = prefs.getBoolean(KEY_QUESTIONS_ONLY, true),
             ignoreOwnVoice = prefs.getBoolean(KEY_IGNORE_OWN_VOICE, false),
             autoDetectCalls = prefs.getBoolean(KEY_AUTO_DETECT_CALLS, true),
@@ -73,12 +73,12 @@ class SecurePreferences(context: Context) {
             .putString(KEY_ANSWER_MODE, settings.answerMode.id)
             .putString(KEY_ANSWER_LANGUAGE, settings.answerLanguage.id)
             .putString(KEY_SPEECH_LANGUAGE, settings.speechLanguage.tag)
-            .putLong(KEY_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs.coerceIn(700L, 2500L))
+            .putLong(KEY_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs.coerceIn(650L, 2500L))
             .putBoolean(KEY_AUTO_ANSWER, settings.autoAnswer)
             .putString(KEY_CUSTOM_ROLE, settings.customRoleContext.trim())
             .putBoolean(KEY_TIP_DISMISSED, settings.tipDismissed)
             .putString(KEY_AUDIO_ENGINE_MODE, settings.audioEngineMode.id)
-            .putBoolean(KEY_ENABLE_AEC_NS, settings.enableAecAndNs)
+            .putBoolean(KEY_ENABLE_SPEAKER_AEC, settings.enableAecAndNs)
             .putBoolean(KEY_QUESTIONS_ONLY, settings.questionsOnly)
             .putBoolean(KEY_IGNORE_OWN_VOICE, settings.ignoreOwnVoice)
             .putBoolean(KEY_AUTO_DETECT_CALLS, settings.autoDetectCalls)
@@ -165,7 +165,7 @@ class SecurePreferences(context: Context) {
         private const val KEY_TIP_DISMISSED = "tip_dismissed"
 
         private const val KEY_AUDIO_ENGINE_MODE = "audio_engine_mode"
-        private const val KEY_ENABLE_AEC_NS = "enable_aec_ns"
+        private const val KEY_ENABLE_SPEAKER_AEC = "enable_speaker_aec_v2"
         private const val KEY_QUESTIONS_ONLY = "questions_only"
         private const val KEY_IGNORE_OWN_VOICE = "ignore_own_voice"
         private const val KEY_AUTO_DETECT_CALLS = "auto_detect_calls"

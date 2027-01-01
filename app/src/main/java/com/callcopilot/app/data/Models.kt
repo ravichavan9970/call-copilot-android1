@@ -156,13 +156,13 @@ data class AppSettings(
     val answerMode: AnswerMode = AnswerMode.BULLETS,
     val answerLanguage: AnswerLanguage = AnswerLanguage.MATCH_SPEAKER,
     val speechLanguage: SpeechLanguage = SpeechLanguage.ENGLISH_INDIA,
-    val silenceTimeoutMs: Long = 1000L,
+    val silenceTimeoutMs: Long = 900L,
     val autoAnswer: Boolean = true,
     val customRoleContext: String = "",
     val tipDismissed: Boolean = false,
-    // v1.1 Real-time live call settings
+    // v1.1+ Real-time live call settings (AEC defaults OFF so speakerphone caller audio isn't cancelled!)
     val audioEngineMode: AudioCaptureEngineMode = AudioCaptureEngineMode.GEMINI_AUDIO_VAD,
-    val enableAecAndNs: Boolean = true,
+    val enableAecAndNs: Boolean = false,
     val questionsOnly: Boolean = true,
     val ignoreOwnVoice: Boolean = false,
     val autoDetectCalls: Boolean = true,

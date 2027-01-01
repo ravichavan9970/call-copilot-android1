@@ -176,15 +176,15 @@ fun LiveScreen(
                         icon = Icons.AutoMirrored.Filled.VolumeUp
                     )
                     if (state.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) {
-                        val aecLabel = when {
-                            state.effectsStatus.aecActive && state.effectsStatus.nsActive -> "AEC + NS ON"
-                            state.effectsStatus.aecActive -> "AEC ON"
-                            state.isListening -> "Mic Active"
-                            else -> "AEC Ready"
+                        val (aecLabel, aecTint) = when {
+                            state.effectsStatus.micSilencedByOs -> "MIC MUTED BY OS" to CoralStop
+                            state.effectsStatus.aecActive -> "AEC ON (Hides Speaker)" to AmberWarn
+                            state.isListening -> "Caller Mode (No AEC)" to EmeraldOk
+                            else -> "Caller Mode Ready" to TealAccent
                         }
                         StatusBadgePill(
                             text = aecLabel,
-                            tint = if (state.effectsStatus.aecActive) TealAccent else TextSecondary,
+                            tint = aecTint,
                             icon = Icons.Filled.GraphicEq
                         )
                     }

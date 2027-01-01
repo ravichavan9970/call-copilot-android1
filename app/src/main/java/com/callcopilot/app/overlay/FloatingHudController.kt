@@ -413,14 +413,16 @@ class FloatingHudController(
     private fun render(state: CopilotUiState) {
         val density = context.resources.displayMetrics.density
         val activeColor = when {
+            state.effectsStatus.micSilencedByOs -> "#FB7185"
             state.isListening -> "#34D399"
             state.callStatus == CallStatus.ACTIVE -> "#F59E0B"
             else -> "#64748B"
         }
         statusDot?.background = roundedBg(activeColor, 4 * density)
         statusText?.text = when {
+            state.effectsStatus.micSilencedByOs -> "Mic Muted (OS)"
             state.isListening && state.effectsStatus.aecActive -> "Live · AEC"
-            state.isListening -> "Live"
+            state.isListening -> "Live · Caller"
             state.callStatus == CallStatus.ACTIVE -> "Call Active"
             else -> "Paused"
         }

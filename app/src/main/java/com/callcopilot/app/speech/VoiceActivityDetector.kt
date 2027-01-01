@@ -9,24 +9,24 @@ data class VadUtterance(
 
 /**
  * Lightweight frame-based Voice Activity Detector (energy + zero-crossing rate + adaptive noise floor)
- * with a 300ms pre-roll ring buffer so opening consonants are never clipped.
+ * tuned for speakerphone / distant-caller speech with a 360ms pre-roll ring buffer.
  */
 class VoiceActivityDetector(
     val sampleRate: Int = WavEncoder.DEFAULT_SAMPLE_RATE,
     val frameSize: Int = DEFAULT_FRAME_SIZE,
-    silenceTimeoutMs: Long = 1000L,
-    private val minSpeechDurationMs: Long = 450L,
+    silenceTimeoutMs: Long = 900L,
+    private val minSpeechDurationMs: Long = 380L,
     private val maxUtteranceDurationMs: Long = 12_000L,
-    private val minRmsThreshold: Double = 0.016
+    private val minRmsThreshold: Double = 0.008
 ) {
     private val frameDurationMs: Long = ((frameSize * 1000L) / sampleRate).coerceAtLeast(1L)
-    private val preRollMaxFrames: Int = (300L / frameDurationMs).toInt().coerceAtLeast(5)
+    private val preRollMaxFrames: Int = (360L / frameDurationMs).toInt().coerceAtLeast(6)
 
     private var silenceFramesLimit: Int = computeSilenceFrames(silenceTimeoutMs)
     private val preRollFrames = ArrayDeque<ShortArray>(preRollMaxFrames + 1)
     private val activeSamples = mutableListOf<Short>()
 
-    private var noiseFloorRms = 0.006
+    private var noiseFloorRms = 0.003
     private var consecutiveSpeechFrames = 0
     private var silenceFrames = 0
     private var speechFramesCount = 0
@@ -40,24 +40,23 @@ class VoiceActivityDetector(
     }
 
     private fun computeSilenceFrames(timeoutMs: Long): Int {
-        val clamped = timeoutMs.coerceIn(700L, 2500L)
+        val clamped = timeoutMs.coerceIn(650L, 2500L)
         return (clamped / frameDurationMs).toInt().coerceAtLeast(10)
     }
 
     fun processFrame(frame: ShortArray): VadUtterance? {
         val rms = computeRms(frame)
         val zcr = computeZeroCrossingRate(frame)
-        // Map RMS smoothly onto 0..1 for the live waveform visualizer.
-        lastNormalizedLevel = ((rms - 0.004) / 0.14).toFloat().coerceIn(0f, 1f)
+        // Map quieter speakerphone audio responsively onto 0..1 for the live waveform visualizer.
+        lastNormalizedLevel = ((rms - 0.002) / 0.10).toFloat().coerceIn(0f, 1f)
 
-        val speechThreshold = maxOf(minRmsThreshold, noiseFloorRms * 3.0)
-        // Human speech typically has ZCR between 0.01 and 0.45; reject flat DC hum & broadband hiss extremes.
+        val speechThreshold = maxOf(minRmsThreshold, noiseFloorRms * 2.5)
+        // Human speech typically has ZCR between 0.005 and 0.55; reject flat DC hum & broadband hiss extremes.
         val isVoiceLike = rms >= speechThreshold && zcr in 0.005..0.55
 
         if (!isSpeaking) {
-            // Update adaptive noise floor slowly while idle.
             if (!isVoiceLike) {
-                val target = rms.coerceIn(0.002, 0.045)
+                val target = rms.coerceIn(0.001, 0.03)
                 noiseFloorRms = noiseFloorRms * 0.95 + target * 0.05
             }
 
@@ -84,7 +83,6 @@ class VoiceActivityDetector(
             return null
         }
 
-        // Currently in an active utterance.
         for (s in frame) activeSamples.add(s)
         if (isVoiceLike) {
             silenceFrames = 0
