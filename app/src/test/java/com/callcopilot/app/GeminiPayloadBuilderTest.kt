@@ -32,10 +32,12 @@ class GeminiPayloadBuilderTest {
         assertFalse(genConfig.has("topK"))
 
         val systemText = json.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val userText = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
         assertTrue(systemText.contains("first person"))
         assertTrue(systemText.contains("NEVER mention the candidate's own name"))
         assertTrue(systemText.contains("Direct summary:"))
         assertTrue(systemText.contains("Android Engineer interview"))
+        assertTrue(userText.contains("TARGET ROLE / CONTEXT: Android Engineer interview"))
     }
 
     @Test
@@ -53,6 +55,7 @@ class GeminiPayloadBuilderTest {
         val json = JSONObject(raw)
         val parts = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
         assertEquals(2, parts.length())
+        assertTrue(parts.getJSONObject(0).getString("text").contains("TARGET ROLE / CONTEXT: Java Backend interview"))
         val inline = parts.getJSONObject(1).getJSONObject("inlineData")
         assertEquals("audio/wav", inline.getString("mimeType"))
         assertEquals("UklGRg==", inline.getString("data"))
@@ -62,6 +65,7 @@ class GeminiPayloadBuilderTest {
         assertTrue(systemText.contains("TRANSCRIPT:"))
         assertTrue(systemText.contains("ANSWER:"))
         assertTrue(systemText.contains("Echo / self-voice filter"))
+        assertTrue(systemText.contains("GROUNDING PRIORITY"))
     }
 
     @Test

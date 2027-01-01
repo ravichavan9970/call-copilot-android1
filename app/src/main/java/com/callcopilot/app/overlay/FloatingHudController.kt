@@ -45,8 +45,15 @@ class FloatingHudController(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var rootView: LinearLayout? = null
+    private var expandedCard: LinearLayout? = null
+    private var collapsedPill: LinearLayout? = null
     private var params: WindowManager.LayoutParams? = null
     private var minimized = false
+    private var isAutoCollapsedForMicBlock = false
+    private var savedExpandedWidth = 0
+    private var savedExpandedGravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+    private var savedExpandedX = 0
+    private var savedExpandedY = 0
 
     private var statusDot: View? = null
     private var statusText: TextView? = null
@@ -94,9 +101,9 @@ class FloatingHudController(
                     onAttachStateChanged(false, error)
                     return@post
                 }
-            } else if (resetPosition) {
+            } else if (resetPosition && !isAutoCollapsedForMicBlock) {
                 resetToDefaultPosition()
-            } else {
+            } else if (!isAutoCollapsedForMicBlock) {
                 clampToScreenBounds()
             }
 
@@ -133,13 +140,18 @@ class FloatingHudController(
 
     private fun cleanupDeadRef() {
         rootView = null
+        expandedCard = null
+        collapsedPill = null
         params = null
+        isAutoCollapsedForMicBlock = false
     }
 
     private fun resetToDefaultPosition() {
         val lp = params ?: return
         val view = rootView ?: return
         val density = context.resources.displayMetrics.density
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        lp.width = (context.resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost((340 * density).toInt())
         lp.x = 0
         lp.y = (76 * density).toInt()
         runCatching { windowManager.updateViewLayout(view, lp) }
@@ -180,6 +192,10 @@ class FloatingHudController(
             y = (76 * density).toInt()
         }
 
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -190,6 +206,7 @@ class FloatingHudController(
             val pad = (10 * density).toInt()
             setPadding(pad, (8 * density).toInt(), pad, pad)
         }
+        expandedCard = container
 
         // Draggable header bar
         val header = LinearLayout(context).apply {
@@ -388,7 +405,78 @@ class FloatingHudController(
         container.addView(header)
         container.addView(body)
 
-        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F20B1220"))
+                cornerRadius = 18 * density
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#FB7185"))
+            }
+            setPadding((9 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
+            visibility = View.GONE
+        }
+        val pillDot = View(context).apply {
+            val size = (8 * density).toInt()
+            layoutParams = LinearLayout.LayoutParams(size, size).apply { rightMargin = (6 * density).toInt() }
+            background = roundedBg("#FB7185", 4 * density)
+        }
+        val pillLabel = TextView(context).apply {
+            text = "Mic blocked"
+            setTextColor(Color.parseColor("#FDA4AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }
+        pill.addView(pillDot)
+        pill.addView(pillLabel)
+        collapsedPill = pill
+
+        // Draggable collapsed top-right pill (tapping opens the app to switch to 2nd Device / Laptop Mode).
+        var pillInitX = 0
+        var pillInitY = 0
+        var pillTouchX = 0f
+        var pillTouchY = 0f
+        var pillMoved = false
+        pill.setOnTouchListener { _, event ->
+            val currentParams = params ?: return@setOnTouchListener false
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    pillInitX = currentParams.x
+                    pillInitY = currentParams.y
+                    pillTouchX = event.rawX
+                    pillTouchY = event.rawY
+                    pillMoved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - pillTouchX
+                    val dy = event.rawY - pillTouchY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) pillMoved = true
+                    if (pillMoved) {
+                        val metrics = context.resources.displayMetrics
+                        val maxX = (metrics.widthPixels - (110 * metrics.density).toInt()).coerceAtLeast(0)
+                        val minY = (24 * metrics.density).toInt()
+                        val maxY = (metrics.heightPixels - (64 * metrics.density).toInt()).coerceAtLeast(minY)
+                        // Gravity.END measures x inward from the right edge.
+                        currentParams.x = (pillInitX - dx.toInt()).coerceIn(0, maxX)
+                        currentParams.y = (pillInitY + dy.toInt()).coerceIn(minY, maxY)
+                        runCatching { windowManager.updateViewLayout(root, currentParams) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!pillMoved) onOpenApp()
+                    true
+                }
+                else -> pillMoved
+            }
+        }
+
+        root.addView(container)
+        root.addView(pill)
+
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 onAttachStateChanged(true, null)
             }
@@ -402,8 +490,8 @@ class FloatingHudController(
         })
 
         return try {
-            windowManager.addView(container, lp)
-            rootView = container
+            windowManager.addView(root, lp)
+            rootView = root
             params = lp
             null
         } catch (e: Exception) {
@@ -414,8 +502,41 @@ class FloatingHudController(
 
     private fun render(state: CopilotUiState) {
         val density = context.resources.displayMetrics.density
+        val root = rootView
+        val lp = params
+
+        // Auto-collapse into a tiny draggable top-right pill when Android blocks the mic during a SIM call.
+        val micBlocked = state.effectsStatus.micSilencedByOs
+        if (root != null && lp != null) {
+            if (micBlocked && !isAutoCollapsedForMicBlock) {
+                savedExpandedWidth = lp.width
+                savedExpandedGravity = lp.gravity
+                savedExpandedX = lp.x
+                savedExpandedY = lp.y
+                isAutoCollapsedForMicBlock = true
+                expandedCard?.visibility = View.GONE
+                collapsedPill?.visibility = View.VISIBLE
+                lp.width = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.gravity = Gravity.TOP or Gravity.END
+                lp.x = (10 * density).toInt()
+                lp.y = (96 * density).toInt()
+                runCatching { windowManager.updateViewLayout(root, lp) }
+                return
+            } else if (!micBlocked && isAutoCollapsedForMicBlock) {
+                isAutoCollapsedForMicBlock = false
+                collapsedPill?.visibility = View.GONE
+                expandedCard?.visibility = View.VISIBLE
+                lp.width = if (savedExpandedWidth > 0) savedExpandedWidth else (context.resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost((340 * density).toInt())
+                lp.gravity = savedExpandedGravity
+                lp.x = savedExpandedX
+                lp.y = savedExpandedY
+                runCatching { windowManager.updateViewLayout(root, lp) }
+            }
+        }
+        if (micBlocked) return
+
         val activeColor = when {
-            state.effectsStatus.micSilencedByOs -> "#FB7185"
             state.effectsStatus.waitingForMic -> "#F59E0B"
             state.isGenerating -> "#2DD4BF"
             state.isSpeakingDetected -> "#34D399"
@@ -426,10 +547,10 @@ class FloatingHudController(
         }
         statusDot?.background = roundedBg(activeColor, 4 * density)
         statusText?.text = when {
-            state.effectsStatus.micSilencedByOs -> "Mic muted by Android OS"
             state.effectsStatus.waitingForMic -> "Waiting for mic..."
             state.isGenerating -> "Answering..."
             state.isSpeakingDetected -> "Hearing HR..."
+            state.settings.secondDeviceMode && state.isListening -> "2nd Device · Live"
             state.isListening && state.effectsStatus.aecActive -> "Listening to HR (AEC)"
             state.isListening -> "Listening to HR..."
             state.isHrServiceArmed -> "Armed — Waiting for call"

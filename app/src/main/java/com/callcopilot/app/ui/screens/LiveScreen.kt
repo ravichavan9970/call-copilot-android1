@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
@@ -100,6 +101,7 @@ fun LiveScreen(
     state: CopilotUiState,
     onToggleListening: () -> Unit,
     onToggleHrLiveCallMode: (Boolean) -> Unit,
+    onToggleSecondDeviceMode: (Boolean) -> Unit,
     onConfirmConsentAndListen: () -> Unit,
     onToggleHud: () -> Unit,
     onAskNow: () -> Unit,
@@ -136,23 +138,33 @@ fun LiveScreen(
                     activeDocName = activeDocs.firstOrNull()?.name,
                     modelId = state.settings.modelId,
                     engineMode = state.settings.audioEngineMode,
+                    roleContext = state.settings.customRoleContext,
                     onOpenDocs = onOpenDocs
                 )
             }
 
             item {
-                HrLiveCallQuickCard(
-                    enabled = state.settings.hrLiveCallMode,
-                    isArmed = state.isHrServiceArmed,
+                DualCallModeToggleRow(
+                    hrEnabled = state.settings.hrLiveCallMode,
+                    hrArmed = state.isHrServiceArmed,
+                    secondDeviceEnabled = state.settings.secondDeviceMode,
                     isListening = state.isListening,
-                    missingPermissions = !state.hasMicPermission || !state.hasPhoneStatePermission ||
+                    missingHrPermissions = !state.hasMicPermission || !state.hasPhoneStatePermission ||
                         !state.hasNotificationPermission || !state.hasOverlayPermission,
-                    onToggle = onToggleHrLiveCallMode,
+                    onToggleHr = onToggleHrLiveCallMode,
+                    onToggleSecondDevice = onToggleSecondDeviceMode,
                     onOpenSettings = onOpenSettings
                 )
             }
 
-            if (state.settings.apiKey.isBlank()) {
+            if (state.effectsStatus.micSilencedByOs && !state.settings.secondDeviceMode) {
+                item {
+                    MicBlockedBanner(
+                        onSwitchToSecondDevice = { onToggleSecondDeviceMode(true) },
+                        onOpenVoipInfo = onOpenSettings
+                    )
+                }
+            } else if (state.settings.apiKey.isBlank()) {
                 item {
                     SetupKeyBanner(onOpenSettings = onOpenSettings)
                 }
@@ -162,7 +174,7 @@ fun LiveScreen(
                 }
             }
 
-            if (state.needsCallConsentPrompt && !state.isListening) {
+            if (state.needsCallConsentPrompt && !state.isListening && !state.settings.secondDeviceMode) {
                 item {
                     CallConsentBanner(
                         isSpeakerphoneOn = state.isSpeakerphoneOn,
@@ -171,35 +183,45 @@ fun LiveScreen(
                 }
             }
 
-            // Live status indicators (Call, Speakerphone, Audio/NS/OS, Floating HUD toggle)
+            // Live status indicators (Call, Speakerphone, Audio/NS, Floating HUD toggle)
             item {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (state.callStatus != CallStatus.IDLE) {
+                    if (state.callStatus != CallStatus.IDLE && !state.settings.secondDeviceMode) {
                         StatusBadgePill(
                             text = if (state.callStatus == CallStatus.ACTIVE) "Call Active" else "Ringing",
                             tint = EmeraldOk,
                             icon = Icons.Filled.Call
                         )
                     }
-                    StatusBadgePill(
-                        text = if (state.isSpeakerphoneOn) "Speakerphone ON" else "Speakerphone OFF",
-                        tint = if (state.isSpeakerphoneOn) EmeraldOk else AmberWarn,
-                        icon = Icons.AutoMirrored.Filled.VolumeUp
-                    )
-                    if (state.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) {
+                    if (!state.settings.secondDeviceMode) {
+                        StatusBadgePill(
+                            text = if (state.isSpeakerphoneOn) "Speakerphone ON" else "Speakerphone OFF",
+                            tint = if (state.isSpeakerphoneOn) EmeraldOk else AmberWarn,
+                            icon = Icons.AutoMirrored.Filled.VolumeUp
+                        )
+                    } else {
+                        StatusBadgePill(
+                            text = "Screen Awake",
+                            tint = TealAccent,
+                            icon = Icons.Filled.Laptop
+                        )
+                    }
+                    if (state.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD &&
+                        !state.effectsStatus.micSilencedByOs
+                    ) {
                         val (audioLabel, audioTint) = when {
-                            state.effectsStatus.micSilencedByOs -> "MIC MUTED BY OS" to CoralStop
                             state.effectsStatus.waitingForMic -> "Waiting for mic..." to AmberWarn
                             state.isGenerating -> "Answering..." to TealAccent
                             state.effectsStatus.aecActive -> "AEC ON (Check Speaker)" to AmberWarn
                             state.isListening && state.effectsStatus.nsActive -> "Listening · NS ON" to EmeraldOk
+                            state.isListening && state.settings.secondDeviceMode -> "2nd Device · Listening" to EmeraldOk
                             state.isListening -> "Listening to HR" to EmeraldOk
                             state.isHrServiceArmed -> "HR Mode Armed" to TealAccent
-                            else -> "Speakerphone Ready" to TealAccent
+                            else -> "Mic Ready" to TealAccent
                         }
                         StatusBadgePill(
                             text = audioLabel,
@@ -282,10 +304,14 @@ fun LiveScreen(
 
             item {
                 TranscriptCard(
-                    isListening = state.isListening,
-                    isSpeakingDetected = state.isSpeakingDetected,
-                    micLevel = state.micLevel,
-                    status = state.listenerStatus,
+                    isListening = state.isListening && !state.effectsStatus.micSilencedByOs,
+                    isSpeakingDetected = state.isSpeakingDetected && !state.effectsStatus.micSilencedByOs,
+                    micLevel = if (state.effectsStatus.micSilencedByOs) 0f else state.micLevel,
+                    status = if (state.effectsStatus.micSilencedByOs && !state.settings.secondDeviceMode) {
+                        "Waiting for audio"
+                    } else {
+                        state.listenerStatus
+                    },
                     partialText = state.partialTranscript,
                     lastQuestion = state.lastQuestion,
                     actionLabel = when {
@@ -464,6 +490,7 @@ private fun LiveHeader(
     activeDocName: String?,
     modelId: String,
     engineMode: AudioCaptureEngineMode,
+    roleContext: String,
     onOpenDocs: () -> Unit
 ) {
     Row(
@@ -476,8 +503,14 @@ private fun LiveHeader(
                 text = "Call Copilot",
                 style = MaterialTheme.typography.headlineSmall
             )
+            val engineLabel = if (engineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) "Audio VAD" else "STT"
+            val subtitle = if (roleContext.isNotBlank()) {
+                "$modelId · ${roleContext.trim().take(26)}"
+            } else {
+                "$modelId · $engineLabel"
+            }
             Text(
-                text = "$modelId · ${if (engineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) "Audio VAD" else "STT"}",
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
                 maxLines = 1,
@@ -504,7 +537,7 @@ private fun LiveHeader(
                 Text(
                     text = when {
                         activeDocCount == 0 -> "Add Resume"
-                        activeDocCount == 1 -> activeDocName?.take(14) ?: "1 doc"
+                        activeDocCount == 1 -> activeDocName?.take(20) ?: "1 doc"
                         else -> "$activeDocCount docs active"
                     },
                     fontSize = 12.sp,
@@ -633,91 +666,173 @@ private fun SetupKeyBanner(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun HrLiveCallQuickCard(
-    enabled: Boolean,
-    isArmed: Boolean,
+private fun DualCallModeToggleRow(
+    hrEnabled: Boolean,
+    hrArmed: Boolean,
+    secondDeviceEnabled: Boolean,
     isListening: Boolean,
-    missingPermissions: Boolean,
-    onToggle: (Boolean) -> Unit,
+    missingHrPermissions: Boolean,
+    onToggleHr: (Boolean) -> Unit,
+    onToggleSecondDevice: (Boolean) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val statusColor = when {
-        isListening && enabled -> EmeraldOk
-        isArmed -> TealAccent
-        enabled -> AmberWarn
-        else -> BorderSubtle
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        ModeToggleTile(
+            modifier = Modifier.weight(1f),
+            title = "HR Live Call",
+            subtitle = when {
+                isListening && hrEnabled -> "Active · HUD"
+                hrArmed -> "Armed for call"
+                hrEnabled && missingHrPermissions -> "Setup needed"
+                else -> "SIM speakerphone"
+            },
+            dotColor = when {
+                isListening && hrEnabled -> EmeraldOk
+                hrArmed -> TealAccent
+                hrEnabled -> AmberWarn
+                else -> TextMuted
+            },
+            checked = hrEnabled,
+            onCheckedChange = onToggleHr,
+            onCardClick = { if (hrEnabled && missingHrPermissions) onOpenSettings() else onToggleHr(!hrEnabled) }
+        )
+
+        ModeToggleTile(
+            modifier = Modifier.weight(1f),
+            title = "2nd Device / Laptop Mode",
+            subtitle = when {
+                isListening && secondDeviceEnabled -> "Active · Awake"
+                secondDeviceEnabled -> "ON · Awake"
+                else -> "Bypass SIM calls"
+            },
+            dotColor = when {
+                isListening && secondDeviceEnabled -> EmeraldOk
+                secondDeviceEnabled -> TealAccent
+                else -> TextMuted
+            },
+            checked = secondDeviceEnabled,
+            onCheckedChange = onToggleSecondDevice,
+            onCardClick = { onToggleSecondDevice(!secondDeviceEnabled) }
+        )
     }
+}
+
+@Composable
+private fun ModeToggleTile(
+    modifier: Modifier = Modifier,
+    title: String,
+    subtitle: String,
+    dotColor: Color,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onCardClick: () -> Unit
+) {
     Card(
+        modifier = modifier.clickable(onClick = onCardClick),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (enabled) TealContainer.copy(alpha = 0.45f) else SurfaceCard
+            containerColor = if (checked) TealContainer.copy(alpha = 0.45f) else SurfaceCard
         ),
-        border = BorderStroke(1.dp, if (enabled) statusColor.copy(alpha = 0.65f) else BorderSubtle)
+        border = BorderStroke(1.dp, if (checked) dotColor.copy(alpha = 0.7f) else BorderSubtle)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
-                    .clickable(onClick = onOpenSettings),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
-                        .background(
-                            when {
-                                isListening && enabled -> EmeraldOk
-                                isArmed -> TealAccent
-                                enabled -> AmberWarn
-                                else -> TextMuted
-                            }
-                        )
+                        .background(dotColor)
                 )
-                Column {
-                    Text(
-                        text = when {
-                            isListening && enabled -> "HR Live Call Mode · Active"
-                            isArmed -> "HR Live Call Mode · Armed"
-                            enabled -> "HR Live Call Mode · Setup Needed"
-                            else -> "HR Live Call Mode · OFF"
-                        },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
+                Switch(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                    modifier = Modifier.height(26.dp),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF042F2E),
+                        checkedTrackColor = TealAccent,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SurfaceElevated
                     )
-                    Text(
-                        text = when {
-                            isListening && enabled -> "Listening to HR & streaming to Floating HUD"
-                            isArmed -> "Auto-starts mic & HUD when an HR call connects"
-                            enabled && missingPermissions -> "Tap here to finish permission checklist"
-                            else -> "Auto-arm mic service & HUD for speakerphone HR calls"
-                        },
-                        fontSize = 11.sp,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                )
+            }
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+                maxLines = 2,
+                lineHeight = 14.sp,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 10.5.sp,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MicBlockedBanner(
+    onSwitchToSecondDevice: () -> Unit,
+    onOpenVoipInfo: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = AmberWarn.copy(alpha = 0.14f)),
+        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "OS blocked mic during SIM call — switch to Laptop/2nd Phone Mode or VoIP",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onSwitchToSecondDevice,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TealAccent,
+                        contentColor = Color(0xFF042F2E)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("Switch Mode", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                TextButton(
+                    onClick = onOpenVoipInfo,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("VoIP Info", color = AmberWarn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color(0xFF042F2E),
-                    checkedTrackColor = TealAccent,
-                    uncheckedThumbColor = TextSecondary,
-                    uncheckedTrackColor = SurfaceElevated
-                )
-            )
         }
     }
 }
@@ -745,7 +860,7 @@ private fun LiveCallTipCard(onDismiss: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "HR Call Workflow: Finish the 4-permission checklist in Settings, toggle HR Live Call Mode ON before your call, then tap Speakerphone when the HR connects. Answers stream to the draggable Floating HUD automatically with NoiseSuppressor + VAD.",
+                text = "Use HR Live Call for SIM speakerphone calls (HUD floats over dialer), or 2nd Device / Laptop Mode when taking the interview on another device (screen stays awake, ignores SIM call pausing).",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f)
             )

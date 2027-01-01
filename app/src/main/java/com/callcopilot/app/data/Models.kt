@@ -160,8 +160,9 @@ data class AppSettings(
     val autoAnswer: Boolean = true,
     val customRoleContext: String = "",
     val tipDismissed: Boolean = false,
-    // v1.2 HR Live Call Mode settings
+    // v1.2+ call modes
     val hrLiveCallMode: Boolean = false,
+    val secondDeviceMode: Boolean = false,
     val audioEngineMode: AudioCaptureEngineMode = AudioCaptureEngineMode.GEMINI_AUDIO_VAD,
     val enableNoiseSuppressor: Boolean = true,
     val enableAecAndNs: Boolean = false,

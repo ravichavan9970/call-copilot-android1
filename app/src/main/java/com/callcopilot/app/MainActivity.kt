@@ -75,8 +75,8 @@ class MainActivity : ComponentActivity() {
             CallCopilotTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-                DisposableEffect(state.isListening) {
-                    if (state.isListening) {
+                DisposableEffect(state.isListening || state.settings.secondDeviceMode) {
+                    if (state.isListening || state.settings.secondDeviceMode) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -267,6 +267,31 @@ private fun CallCopilotRoot(
         }
     }
 
+    val secondDeviceMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissions()
+        if (granted) {
+            viewModel.setSecondDeviceMode(true)
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Microphone permission is required for 2nd Device / Laptop Mode.")
+            }
+        }
+    }
+
+    val handleToggleSecondDeviceMode: (Boolean) -> Unit = { enabled ->
+        if (!enabled) {
+            viewModel.setSecondDeviceMode(false)
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.setSecondDeviceMode(true)
+        } else {
+            secondDeviceMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val handleGrantAllMissingPermissions: () -> Unit = {
         val missing = missingRuntimePermissions()
         if (missing.isNotEmpty()) {
@@ -350,16 +375,19 @@ private fun CallCopilotRoot(
                     state = state,
                     onToggleListening = {
                         if (state.isListening) {
-                            if (state.settings.hrLiveCallMode && state.isHrServiceArmed) {
-                                viewModel.pauseListening("Paused — HR Mode still armed")
-                            } else {
-                                viewModel.stopSession()
+                            when {
+                                state.settings.hrLiveCallMode && state.isHrServiceArmed ->
+                                    viewModel.pauseListening("Paused — HR Mode still armed")
+                                state.settings.secondDeviceMode ->
+                                    viewModel.pauseListening("Paused — 2nd Device Mode ON")
+                                else -> viewModel.stopSession()
                             }
                         } else {
                             requestStartWithPermissions()
                         }
                     },
                     onToggleHrLiveCallMode = handleToggleHrLiveCallMode,
+                    onToggleSecondDeviceMode = handleToggleSecondDeviceMode,
                     onConfirmConsentAndListen = requestStartWithPermissions,
                     onToggleHud = {
                         if (!state.hasOverlayPermission) {

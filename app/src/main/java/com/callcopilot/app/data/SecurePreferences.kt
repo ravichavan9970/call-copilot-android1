@@ -35,6 +35,7 @@ class SecurePreferences(context: Context) {
             customRoleContext = prefs.getString(KEY_CUSTOM_ROLE, "") ?: "",
             tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false),
             hrLiveCallMode = prefs.getBoolean(KEY_HR_LIVE_CALL_MODE, false),
+            secondDeviceMode = prefs.getBoolean(KEY_SECOND_DEVICE_MODE, false),
             audioEngineMode = AudioCaptureEngineMode.fromId(
                 prefs.getString(KEY_AUDIO_ENGINE_MODE, AudioCaptureEngineMode.GEMINI_AUDIO_VAD.id)
             ),
@@ -79,6 +80,7 @@ class SecurePreferences(context: Context) {
             .putString(KEY_CUSTOM_ROLE, settings.customRoleContext.trim())
             .putBoolean(KEY_TIP_DISMISSED, settings.tipDismissed)
             .putBoolean(KEY_HR_LIVE_CALL_MODE, settings.hrLiveCallMode)
+            .putBoolean(KEY_SECOND_DEVICE_MODE, settings.secondDeviceMode)
             .putString(KEY_AUDIO_ENGINE_MODE, settings.audioEngineMode.id)
             .putBoolean(KEY_ENABLE_NOISE_SUPPRESSOR, settings.enableNoiseSuppressor)
             .putBoolean(KEY_ENABLE_SPEAKER_AEC, settings.enableAecAndNs)
@@ -101,6 +103,12 @@ class SecurePreferences(context: Context) {
     fun setHrLiveCallMode(enabled: Boolean) {
         prefs.edit()
             .putBoolean(KEY_HR_LIVE_CALL_MODE, enabled)
+            .apply()
+    }
+
+    fun setSecondDeviceMode(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_SECOND_DEVICE_MODE, enabled)
             .apply()
     }
 
@@ -177,6 +185,7 @@ class SecurePreferences(context: Context) {
         private const val KEY_TIP_DISMISSED = "tip_dismissed"
 
         private const val KEY_HR_LIVE_CALL_MODE = "hr_live_call_mode"
+        private const val KEY_SECOND_DEVICE_MODE = "second_device_mode"
         private const val KEY_AUDIO_ENGINE_MODE = "audio_engine_mode"
         private const val KEY_ENABLE_NOISE_SUPPRESSOR = "enable_noise_suppressor"
         private const val KEY_ENABLE_SPEAKER_AEC = "enable_speaker_aec_v2"

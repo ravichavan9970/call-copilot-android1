@@ -6,7 +6,7 @@ data class ActiveDocContent(
 )
 
 object DocumentRetriever {
-    const val DEFAULT_CHAR_BUDGET = 12_000
+    const val DEFAULT_CHAR_BUDGET = 18_000
     private const val CHUNK_SIZE = 900
 
     private val STOP_WORDS = setOf(

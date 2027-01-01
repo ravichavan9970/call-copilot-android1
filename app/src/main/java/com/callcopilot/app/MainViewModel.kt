@@ -27,6 +27,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setIgnoreOwnVoiceQuick(enabled: Boolean) = engine.setIgnoreOwnVoiceQuick(enabled)
     fun setQuestionsOnlyQuick(enabled: Boolean) = engine.setQuestionsOnlyQuick(enabled)
     fun setHrLiveCallMode(enabled: Boolean) = engine.setHrLiveCallMode(enabled)
+    fun setSecondDeviceMode(enabled: Boolean) = engine.setSecondDeviceMode(enabled)
     fun saveSettings(updated: AppSettings) = engine.saveSettings(updated)
     fun testGeminiConnection(apiKey: String, modelId: String) =
         engine.testGeminiConnection(apiKey, modelId)

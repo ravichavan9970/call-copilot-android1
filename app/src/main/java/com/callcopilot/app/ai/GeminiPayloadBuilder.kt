@@ -50,13 +50,13 @@ object GeminiPayloadBuilder {
             appendLine("- NEVER mention 'the resume', 'the CV', 'the uploaded document', or 'based on the provided document'.")
             appendLine("- NEVER add robotic AI labels or prompts such as 'Direct summary:', 'Key supporting points:', 'Follow-up tip:', or 'Would you like to dive deeper...'.")
             if (hasDocuments) {
-                appendLine("Use exact roles, companies, timelines, skills, projects, tools, metrics, and technical details from the reference background below, presented naturally as your own hands-on experience.")
+                appendLine("GROUNDING PRIORITY: Anchor every answer directly in the concrete roles, companies, timelines, skills, architecture, projects, tools, and metrics from the background below — presented naturally as your own hands-on experience. Prefer specific project examples over generic textbook definitions.")
                 appendLine("Never invent fake employers, degrees, numbers, or facts that contradict the background.")
             } else {
                 appendLine("Give the strongest, most articulate professional answer possible.")
             }
             if (customRoleContext.isNotBlank()) {
-                appendLine("Context / target role: ${customRoleContext.trim()}")
+                appendLine("TARGET ROLE & FOCUS (tailor terminology, depth, and examples specifically to this role): ${customRoleContext.trim()}")
             }
             appendLine("Formatting rule:")
             appendLine(mode.instruction)
@@ -80,11 +80,11 @@ object GeminiPayloadBuilder {
             appendLine("- NEVER refer to the user in third person ('he', 'she', 'his', 'her', 'they', 'the candidate').")
             appendLine("- NEVER mention 'the resume', 'the uploaded document', or add AI labels like 'Direct summary:', 'Key supporting points:', 'Follow-up tip:', or 'Would you like to dive deeper...'.")
             if (hasDocuments) {
-                appendLine("Use exact roles, companies, timelines, skills, projects, tools, metrics, and technical details from the reference background below as your own hands-on experience.")
+                appendLine("GROUNDING PRIORITY: Anchor every answer directly in the concrete roles, companies, timelines, skills, architecture, projects, tools, and metrics from the background below as your own hands-on experience. Prefer specific project examples over generic textbook definitions.")
                 appendLine("Never invent employers, degrees, or numbers that contradict the background.")
             }
             if (customRoleContext.isNotBlank()) {
-                appendLine("Context / target role: ${customRoleContext.trim()}")
+                appendLine("TARGET ROLE & FOCUS (tailor terminology, depth, and examples specifically to this role): ${customRoleContext.trim()}")
             }
             if (questionsOnly) {
                 appendLine("Noise & small-talk filter: Respond with ONLY [SKIP] if the clip is pure silence, background noise, coughs, or 1–3 word greetings/fillers ('okay', 'yeah', 'hello', 'hmm', 'can you hear me').")
@@ -104,11 +104,16 @@ object GeminiPayloadBuilder {
     fun buildUserPrompt(
         question: String,
         documentContext: String,
-        recentHistory: List<Pair<String, String>> = emptyList()
+        recentHistory: List<Pair<String, String>> = emptyList(),
+        customRoleContext: String = ""
     ): String {
         return buildString {
+            if (customRoleContext.isNotBlank()) {
+                appendLine("TARGET ROLE / CONTEXT: ${customRoleContext.trim()}")
+                appendLine()
+            }
             if (documentContext.isNotBlank()) {
-                appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; never mention this label or my name):")
+                appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; use these exact facts; never mention this label or my name):")
                 appendLine(documentContext)
                 appendLine()
             }
@@ -127,11 +132,16 @@ object GeminiPayloadBuilder {
 
     fun buildAudioUserContextText(
         documentContext: String,
-        recentHistory: List<Pair<String, String>> = emptyList()
+        recentHistory: List<Pair<String, String>> = emptyList(),
+        customRoleContext: String = ""
     ): String {
         return buildString {
+            if (customRoleContext.isNotBlank()) {
+                appendLine("TARGET ROLE / CONTEXT: ${customRoleContext.trim()}")
+                appendLine()
+            }
             if (documentContext.isNotBlank()) {
-                appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; never mention this label or my name):")
+                appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; use these exact facts; never mention this label or my name):")
                 appendLine(documentContext)
                 appendLine()
             }
@@ -164,7 +174,7 @@ object GeminiPayloadBuilder {
             customRoleContext = customRoleContext,
             hasDocuments = documentContext.isNotBlank()
         )
-        val userText = buildUserPrompt(question, documentContext, recentHistory)
+        val userText = buildUserPrompt(question, documentContext, recentHistory, customRoleContext)
 
         val generationConfig = JSONObject().apply {
             put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel, includeTranscriptHeader = false))
@@ -213,7 +223,7 @@ object GeminiPayloadBuilder {
             questionsOnly = questionsOnly,
             ignoreOwnVoice = ignoreOwnVoice
         )
-        val userText = buildAudioUserContextText(documentContext, recentHistory)
+        val userText = buildAudioUserContextText(documentContext, recentHistory, customRoleContext)
 
         val generationConfig = JSONObject().apply {
             put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel, includeTranscriptHeader = true))

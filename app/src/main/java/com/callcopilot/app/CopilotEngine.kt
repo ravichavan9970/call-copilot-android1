@@ -145,16 +145,16 @@ class CopilotEngine(private val application: Application) {
         },
         onEffectsStatus = { effects ->
             _uiState.update { current ->
-                val silencedWarning = if (effects.micSilencedByOs) {
-                    "Your phone muted the mic during this active call (Android OS restriction). Put the call on a second phone/laptop speaker near this mic, or use VoIP/WebRTC."
-                } else if (current.errorMessage?.startsWith("Your phone muted the mic") == true) {
+                // Let the single dedicated LiveScreen banner & collapsed HUD pill reflect micSilencedByOs
+                // without duplicating a separate errorMessage card everywhere.
+                val cleanedError = if (current.errorMessage?.startsWith("Your phone muted the mic") == true) {
                     null
                 } else {
                     current.errorMessage
                 }
                 current.copy(
                     effectsStatus = effects,
-                    errorMessage = silencedWarning
+                    errorMessage = cleanedError
                 )
             }
         },
@@ -341,6 +341,18 @@ class CopilotEngine(private val application: Application) {
         val speakerOn = callStateMonitor.isSpeakerphoneOn()
         val state = _uiState.value
 
+        // In 2nd Device / Laptop Mode, no SIM call is holding this phone's mic — bypass call-state pausing & prompts.
+        if (state.settings.secondDeviceMode) {
+            _uiState.update {
+                it.copy(
+                    callStatus = newStatus,
+                    isSpeakerphoneOn = speakerOn,
+                    needsCallConsentPrompt = false
+                )
+            }
+            return
+        }
+
         when (newStatus) {
             CallStatus.RINGING -> {
                 _uiState.update {
@@ -456,13 +468,55 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
+    fun setSecondDeviceMode(enabled: Boolean) {
+        prefs.setSecondDeviceMode(enabled)
+        if (enabled) {
+            prefs.setHrLiveCallMode(false)
+            CallCopilotService.cancelCallStartPromptNotification(application)
+            // Tuck HUD away so the Live screen stays completely clear next to a laptop or 2nd phone.
+            hudController.hide()
+            val updated = _uiState.value.settings.copy(
+                secondDeviceMode = true,
+                hrLiveCallMode = false
+            )
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    isHrServiceArmed = false,
+                    needsCallConsentPrompt = false,
+                    isHudVisible = false,
+                    errorMessage = null
+                )
+            }
+            if (!hasMicPermission()) {
+                _uiState.update {
+                    it.copy(infoMessage = "Grant Microphone permission to start 2nd Device / Laptop Mode.")
+                }
+                return
+            }
+            startListeningFromForeground(showHud = false)
+            _uiState.update {
+                it.copy(infoMessage = "2nd Device / Laptop Mode ON — screen stays awake, call auto-pause bypassed.")
+            }
+        } else {
+            val updated = _uiState.value.settings.copy(secondDeviceMode = false)
+            _uiState.update { it.copy(settings = updated) }
+            if (!_uiState.value.settings.hrLiveCallMode && _uiState.value.isSessionActive) {
+                stopSession(fromService = false)
+            }
+            _uiState.update { it.copy(infoMessage = "2nd Device / Laptop Mode turned off.") }
+        }
+    }
+
     fun setHrLiveCallMode(enabled: Boolean) {
         prefs.setHrLiveCallMode(enabled)
         if (enabled) {
+            prefs.setSecondDeviceMode(false)
             prefs.setAutoDetectCalls(true)
             prefs.setFloatingHudEnabled(true)
             val updated = _uiState.value.settings.copy(
                 hrLiveCallMode = true,
+                secondDeviceMode = false,
                 autoDetectCalls = true,
                 floatingHudEnabled = true
             )
@@ -485,7 +539,7 @@ class CopilotEngine(private val application: Application) {
                 return
             }
             if (_uiState.value.callStatus == CallStatus.ACTIVE) {
-                startListeningFromForeground()
+                startListeningFromForeground(showHud = true)
                 return
             }
             val token = sessionToken.incrementAndGet()
@@ -543,7 +597,7 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
-    fun startListeningFromForeground() {
+    fun startListeningFromForeground(showHud: Boolean = !_uiState.value.settings.secondDeviceMode) {
         CallCopilotService.cancelCallStartPromptNotification(application)
         val token = sessionToken.incrementAndGet()
         servicePromotedForToken = -1L
@@ -579,7 +633,7 @@ class CopilotEngine(private val application: Application) {
             }
         }
 
-        if (state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
+        if (showHud && state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
             hudController.show(_uiState.value, resetPosition = false)
         }
     }
@@ -794,7 +848,7 @@ class CopilotEngine(private val application: Application) {
             }
             try {
                 val activeDocs = docRepo.getActiveDocumentsContent()
-                val docContext = DocumentRetriever.buildContext(activeDocs, "")
+                val docContext = DocumentRetriever.buildContext(activeDocs, state.settings.customRoleContext)
                 val docNames = activeDocs.map { it.name }
                 val recentPairs = _uiState.value.history.take(2).reversed().map { it.question to it.answer }
 
@@ -962,7 +1016,10 @@ class CopilotEngine(private val application: Application) {
             }
             try {
                 val activeDocs = docRepo.getActiveDocumentsContent()
-                val docContext = DocumentRetriever.buildContext(activeDocs, question)
+                val docContext = DocumentRetriever.buildContext(
+                    activeDocs,
+                    "${state.settings.customRoleContext} $question".trim()
+                )
                 val docNames = activeDocs.map { it.name }
                 val recentPairs = _uiState.value.history.take(2).reversed().map { it.question to it.answer }
 
@@ -1065,9 +1122,9 @@ class CopilotEngine(private val application: Application) {
             setHrLiveCallMode(updated.hrLiveCallMode)
         }
 
-        if (updated.floatingHudEnabled && hudController.canDrawOverlays()) {
+        if (updated.floatingHudEnabled && !updated.secondDeviceMode && hudController.canDrawOverlays()) {
             hudController.show(_uiState.value, resetPosition = true)
-        } else if (!updated.floatingHudEnabled && hudController.isShowing()) {
+        } else if ((!updated.floatingHudEnabled || updated.secondDeviceMode) && hudController.isShowing()) {
             hudController.hide()
         }
 

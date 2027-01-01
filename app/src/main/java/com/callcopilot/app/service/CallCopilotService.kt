@@ -102,7 +102,7 @@ class CallCopilotService : Service() {
             serviceScope.launch {
                 engine.uiState
                     .distinctUntilChangedBy {
-                        "${it.isListening}|${it.isHrServiceArmed}|${it.isGenerating}|${it.listenerStatus}|${it.callStatus}|${it.isSpeakerphoneOn}|${it.needsCallConsentPrompt}|${it.effectsStatus.waitingForMic}|${it.effectsStatus.micSilencedByOs}|${it.isHudVisible}"
+                        "${it.isListening}|${it.isHrServiceArmed}|${it.settings.secondDeviceMode}|${it.isGenerating}|${it.listenerStatus}|${it.callStatus}|${it.isSpeakerphoneOn}|${it.needsCallConsentPrompt}|${it.effectsStatus.waitingForMic}|${it.effectsStatus.micSilencedByOs}|${it.isHudVisible}"
                     }
                     .collect { state ->
                         if (state.isSessionActive || state.isHrServiceArmed) {
@@ -171,10 +171,11 @@ class CallCopilotService : Service() {
         ).build()
 
         val title = when {
-            state.effectsStatus.micSilencedByOs -> "Mic muted by Android OS"
+            state.effectsStatus.micSilencedByOs -> "SIM call mic blocked"
             state.effectsStatus.waitingForMic -> "Waiting for mic..."
             state.isGenerating -> "Answering..."
             state.needsCallConsentPrompt && !state.isListening -> "Call detected — Tap to listen"
+            state.isListening && state.settings.secondDeviceMode -> "2nd Device / Laptop Mode"
             state.isListening && state.effectsStatus.aecActive -> "Listening to HR (AEC On)"
             state.isListening -> "Listening to HR..."
             state.isHrServiceArmed -> "HR Live Call Mode Armed"
@@ -182,7 +183,7 @@ class CallCopilotService : Service() {
         }
 
         val text = when {
-            state.effectsStatus.micSilencedByOs -> "Your phone blocked mic capture during this call."
+            state.effectsStatus.micSilencedByOs -> "Tap to switch to 2nd Device / Laptop Mode."
             state.effectsStatus.waitingForMic -> "Phone app holds the mic — retrying automatically..."
             state.isHrServiceArmed && !state.isListening && state.callStatus.name == "IDLE" ->
                 "Waiting for incoming or outgoing call..."
@@ -190,6 +191,7 @@ class CallCopilotService : Service() {
                 "Turn on speakerphone and tap Resume to listen."
             state.partialTranscript.isNotBlank() -> state.partialTranscript
             state.lastQuestion.isNotBlank() -> "Last Q: ${state.lastQuestion}"
+            state.isListening && state.settings.secondDeviceMode -> "Listening continuously via mic + VAD..."
             else -> state.listenerStatus
         }
 
