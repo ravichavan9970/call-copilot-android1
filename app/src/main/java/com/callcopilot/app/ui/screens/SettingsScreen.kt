@@ -2,7 +2,8 @@ package com.callcopilot.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,19 +21,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -95,8 +99,12 @@ fun SettingsScreen(
     state: CopilotUiState,
     onSave: (AppSettings) -> Unit,
     onTestConnection: (apiKey: String, modelId: String) -> Unit,
+    onToggleHrLiveCallMode: (Boolean) -> Unit,
+    onRequestMicPermission: () -> Unit,
     onRequestPhonePermission: () -> Unit,
-    onOpenOverlaySettings: () -> Unit
+    onRequestNotificationPermission: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onGrantAllMissingPermissions: () -> Unit
 ) {
     val context = LocalContext.current
     val initial = state.settings
@@ -115,13 +123,23 @@ fun SettingsScreen(
     var customRole by remember(initial.customRoleContext) { mutableStateOf(initial.customRoleContext) }
 
     var audioEngineMode by remember(initial.audioEngineMode) { mutableStateOf(initial.audioEngineMode) }
+    var enableNoiseSuppressor by remember(initial.enableNoiseSuppressor) { mutableStateOf(initial.enableNoiseSuppressor) }
     var enableAecAndNs by remember(initial.enableAecAndNs) { mutableStateOf(initial.enableAecAndNs) }
     var questionsOnly by remember(initial.questionsOnly) { mutableStateOf(initial.questionsOnly) }
     var ignoreOwnVoice by remember(initial.ignoreOwnVoice) { mutableStateOf(initial.ignoreOwnVoice) }
     var autoDetectCalls by remember(initial.autoDetectCalls) { mutableStateOf(initial.autoDetectCalls) }
     var autoPauseOnCallEnd by remember(initial.autoPauseOnCallEnd) { mutableStateOf(initial.autoPauseOnCallEnd) }
     var floatingHudEnabled by remember(initial.floatingHudEnabled) { mutableStateOf(initial.floatingHudEnabled) }
-    var showVoipGuide by remember(initial.showVoipGuide) { mutableStateOf(initial.showVoipGuide) }
+    var showVoipDialog by remember { mutableStateOf(false) }
+
+    val allChecklistGranted = state.hasMicPermission &&
+        state.hasPhoneStatePermission &&
+        state.hasNotificationPermission &&
+        state.hasOverlayPermission
+
+    if (showVoipDialog) {
+        VoipBlueprintDialog(onDismiss = { showVoipDialog = false })
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -134,8 +152,114 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "Configure Gemini Flash, real-time call capture, AEC/VAD, Floating HUD, and call detection.",
+                    text = "Set up HR Live Call Mode, permissions, speakerphone audio tuning, and Gemini Flash.",
                     style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        // Real Working HR Live Call Mode + 4-Permission Setup Checklist
+        item {
+            SettingsCard(title = "HR Live Call Mode", icon = Icons.Filled.Call) {
+                SettingSwitchRow(
+                    title = "HR Live Call Mode",
+                    subtitle = when {
+                        state.isListening && initial.hrLiveCallMode ->
+                            "Active — listening to HR & streaming answers to Floating HUD."
+                        state.isHrServiceArmed ->
+                            "Armed in foreground standby — starts automatically as soon as an HR call connects."
+                        initial.hrLiveCallMode ->
+                            "ON — grant missing permissions below to arm standby service."
+                        else ->
+                            "Arms the mic foreground service & draggable HUD for speakerphone HR calls."
+                    },
+                    checked = initial.hrLiveCallMode,
+                    onCheckedChange = onToggleHrLiveCallMode
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SurfaceElevated, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (allChecklistGranted) {
+                            "Setup Checklist — All Ready ✓"
+                        } else {
+                            "Setup Checklist"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (allChecklistGranted) EmeraldOk else TextPrimary
+                    )
+
+                    PermissionChecklistRow(
+                        label = "Microphone (RECORD_AUDIO)",
+                        detail = "Captures speakerphone HR voice with VAD",
+                        granted = state.hasMicPermission,
+                        onGrant = onRequestMicPermission
+                    )
+                    PermissionChecklistRow(
+                        label = "Call Detection (READ_PHONE_STATE)",
+                        detail = "Detects incoming/active/ended cellular calls",
+                        granted = state.hasPhoneStatePermission,
+                        onGrant = onRequestPhonePermission
+                    )
+                    PermissionChecklistRow(
+                        label = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            "Notifications (POST_NOTIFICATIONS)"
+                        } else {
+                            "Notifications (Auto-granted < Android 13)"
+                        },
+                        detail = "Visible listening status & Pause/HUD controls",
+                        granted = state.hasNotificationPermission,
+                        onGrant = onRequestNotificationPermission
+                    )
+                    PermissionChecklistRow(
+                        label = "Floating HUD (SYSTEM_ALERT_WINDOW)",
+                        detail = "Shows draggable live answers over Phone app",
+                        granted = state.hasOverlayPermission,
+                        onGrant = onOpenOverlaySettings
+                    )
+
+                    if (!allChecklistGranted) {
+                        Button(
+                            onClick = onGrantAllMissingPermissions,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TealAccent,
+                                contentColor = Color(0xFF042F2E)
+                            ),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            Text("Grant Missing Permissions", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val appInfo = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(appInfo)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Text("App Info (Set Battery → Unrestricted)", color = TextSecondary, fontSize = 12.sp)
+                }
+
+                Text(
+                    text = "Tip: Android 14+ requires arming the mic foreground service before switching to the Phone app. Keep HR Live Call Mode ON before your call and tap Speakerphone when it connects.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
                 )
             }
         }
@@ -254,8 +378,15 @@ fun SettingsScreen(
                 }
 
                 SettingSwitchRow(
+                    title = "Hardware NoiseSuppressor",
+                    subtitle = "Recommended ON. Filters background fan/room noise while keeping HR speech clear.",
+                    checked = enableNoiseSuppressor,
+                    onCheckedChange = { enableNoiseSuppressor = it }
+                )
+
+                SettingSwitchRow(
                     title = "Hardware AEC (Echo Canceler)",
-                    subtitle = "KEEP OFF for speakerphone calls! Turning AEC ON erases the caller's voice from the speaker. Only enable when using headphones or talking near the mic.",
+                    subtitle = "LEAVE OFF for speakerphone calls if it erases the HR's voice from the speaker. Enable only when testing with headphones or speaking close to the mic.",
                     checked = enableAecAndNs,
                     onCheckedChange = { enableAecAndNs = it }
                 )
@@ -276,7 +407,7 @@ fun SettingsScreen(
 
                 SettingSwitchRow(
                     title = "Auto-answer after pause",
-                    subtitle = "Automatically triggers Gemini streaming when the speaker pauses.",
+                    subtitle = "Automatically triggers Gemini streaming when the HR finishes speaking.",
                     checked = autoAnswer,
                     onCheckedChange = { autoAnswer = it }
                 )
@@ -301,79 +432,29 @@ fun SettingsScreen(
             }
         }
 
-        // Live Call Detection & Floating Overlay HUD
+        // Call Automation & Floating Overlay Behavior
         item {
-            SettingsCard(title = "Call Detection & Floating HUD", icon = Icons.Filled.Call) {
+            SettingsCard(title = "Call Behavior & Floating HUD", icon = Icons.Filled.Layers) {
                 SettingSwitchRow(
                     title = "Auto-detect live phone calls",
-                    subtitle = "Uses TelephonyCallback / PhoneStateListener to prompt speakerphone + consent.",
+                    subtitle = "Uses TelephonyCallback / PhoneStateListener to detect calls & speakerphone.",
                     checked = autoDetectCalls,
                     onCheckedChange = { autoDetectCalls = it }
                 )
 
-                if (!state.hasPhoneStatePermission) {
-                    OutlinedButton(
-                        onClick = onRequestPhonePermission,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.7f))
-                    ) {
-                        Text("Grant Phone State Permission", color = AmberWarn, fontSize = 12.sp)
-                    }
-                } else {
-                    Text("Phone state permission granted.", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
-                }
-
                 SettingSwitchRow(
                     title = "Auto-pause when call ends",
-                    subtitle = "Keeps history/HUD summary while pausing the mic cleanly after hang-up.",
+                    subtitle = "Keeps history/HUD summary while releasing the mic (stays armed if HR Mode is ON).",
                     checked = autoPauseOnCallEnd,
                     onCheckedChange = { autoPauseOnCallEnd = it }
                 )
 
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Filled.Layers, contentDescription = null, tint = TealAccent, modifier = Modifier.size(16.dp))
-                    Text("Floating Overlay HUD", style = MaterialTheme.typography.titleSmall)
-                }
-
                 SettingSwitchRow(
                     title = "Show Floating HUD over Phone app",
-                    subtitle = "Draggable dark card showing live transcript, speakerphone status, and streaming answer.",
+                    subtitle = "Compact draggable card with live HR transcript, streaming answer, Mute & Close controls.",
                     checked = floatingHudEnabled,
                     onCheckedChange = { floatingHudEnabled = it }
                 )
-
-                if (!state.hasOverlayPermission) {
-                    OutlinedButton(
-                        onClick = onOpenOverlaySettings,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.7f))
-                    ) {
-                        Text("Grant 'Display over other apps'", color = AmberWarn, fontSize = 12.sp)
-                    }
-                } else {
-                    Text("Overlay permission granted.", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            val appInfo = Intent(
-                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${context.packageName}")
-                            )
-                            context.startActivity(appInfo)
-                        }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Text("App Info (Set Battery → Unrestricted)", color = TextSecondary, fontSize = 12.sp)
-                }
             }
         }
 
@@ -514,47 +595,6 @@ fun SettingsScreen(
             }
         }
 
-        // Optional VoIP / WebRTC direct audio routing blueprint
-        item {
-            SettingsCard(title = "In-App VoIP / WebRTC Routing (Guide)", icon = Icons.Filled.Router) {
-                SettingSwitchRow(
-                    title = "Show WebRTC architecture blueprint",
-                    subtitle = "How to capture both incoming & outgoing call audio directly without speakerphone.",
-                    checked = showVoipGuide,
-                    onCheckedChange = { showVoipGuide = it }
-                )
-                AnimatedVisibility(visible = showVoipGuide) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(SurfaceElevated, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Why cellular calls need speakerphone:",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = TealAccent
-                        )
-                        Text(
-                            text = "Android blocks third-party apps from reading VOICE_CALL / VOICE_DOWNLINK. To capture clean caller audio with zero speakerphone or echo, place calls inside the app over VoIP/WebRTC (e.g., LiveKit, Twilio Voice, or Agora).",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = "• Remote Audio Track → caller voice ONLY (no echo or your own voice!)\n• Local Audio Track → your voice only\n• Backend SIP/PSTN bridge (optional) to dial regular phone numbers\n• Pipe remote PCM16 frames directly into VoiceActivityDetector → GeminiClient.streamAudioAnswer()",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary.copy(alpha = 0.9f)
-                        )
-                        Text(
-                            text = "Requires a signaling server / VoIP provider account, so cellular speakerphone + AEC/VAD remains active by default.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
-                        )
-                    }
-                }
-            }
-        }
-
         item {
             Button(
                 onClick = {
@@ -569,13 +609,13 @@ fun SettingsScreen(
                             autoAnswer = autoAnswer,
                             customRoleContext = customRole.trim(),
                             audioEngineMode = audioEngineMode,
+                            enableNoiseSuppressor = enableNoiseSuppressor,
                             enableAecAndNs = enableAecAndNs,
                             questionsOnly = questionsOnly,
                             ignoreOwnVoice = ignoreOwnVoice,
                             autoDetectCalls = autoDetectCalls,
                             autoPauseOnCallEnd = autoPauseOnCallEnd,
-                            floatingHudEnabled = floatingHudEnabled,
-                            showVoipGuide = showVoipGuide
+                            floatingHudEnabled = floatingHudEnabled
                         )
                     )
                 },
@@ -598,20 +638,141 @@ fun SettingsScreen(
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 border = BorderStroke(1.dp, BorderSubtle)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.Shield, contentDescription = null, tint = TealAccent, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = "Privacy & transparency: Call Copilot runs a visible foreground microphone notification and standard draggable HUD—no hidden recording or proctoring evasion. Uploaded resumes and your API key remain local on this device.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(Icons.Filled.Shield, contentDescription = null, tint = TealAccent, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Privacy & transparency: Call Copilot runs a visible foreground microphone notification and standard draggable HUD—no hidden recording or proctoring evasion. Uploaded resumes and your API key remain local on this device.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    TextButton(
+                        onClick = { showVoipDialog = true },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Icon(Icons.Filled.Info, contentDescription = null, tint = TealAccent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "VoIP / WebRTC Architecture Info",
+                            color = TealAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PermissionChecklistRow(
+    label: String,
+    detail: String,
+    granted: Boolean,
+    onGrant: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = if (granted) EmeraldOk else AmberWarn,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(16.dp)
+            )
+            Column {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (granted) TextPrimary else AmberWarn
+                )
+                Text(
+                    text = detail,
+                    fontSize = 11.sp,
+                    color = TextMuted
+                )
+            }
+        }
+        if (granted) {
+            Text("✓ Ready", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = EmeraldOk)
+        } else {
+            OutlinedButton(
+                onClick = onGrant,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.7f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text("Grant", color = AmberWarn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoipBlueprintDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = {
+            Text("In-App VoIP / WebRTC Architecture Blueprint", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Why cellular calls need speakerphone:",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TealAccent
+                )
+                Text(
+                    text = "Android 10+ blocks third-party apps from reading VOICE_CALL / VOICE_DOWNLINK on regular SIM calls. To capture clean remote audio without speakerphone, echo, or OEM call-mic silencing, place calls inside the app over VoIP / WebRTC (e.g., LiveKit, Twilio Voice, or Agora).",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "Dual-track pipeline:",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TealAccent
+                )
+                Text(
+                    text = "• remoteAudioTrack → HR / caller voice ONLY (zero echo, zero self-voice)\n• localAudioTrack → your own mic only\n• Optional SIP / PSTN bridge on your backend to dial regular cellular phone numbers\n• Pipe remote PCM16 frames directly into VoiceActivityDetector → GeminiClient.streamAudioAnswer()",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary.copy(alpha = 0.9f)
+                )
+                Text(
+                    text = "Because VoIP requires a paid SIP/WebRTC server account, cellular speakerphone HR Live Call Mode with NoiseSuppressor + VAD stays the default.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = TealAccent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable

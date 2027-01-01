@@ -1,8 +1,12 @@
 package com.callcopilot.app
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import com.callcopilot.app.ai.ConnectionTestResult
 import com.callcopilot.app.ai.GeminiClient
 import com.callcopilot.app.call.CallStateMonitor
@@ -38,6 +42,7 @@ data class CopilotUiState(
     val settings: AppSettings = AppSettings(),
     val documents: List<DocumentItem> = emptyList(),
     val isSessionActive: Boolean = false,
+    val isHrServiceArmed: Boolean = false,
     val isListening: Boolean = false,
     val isSpeakingDetected: Boolean = false,
     val micLevel: Float = 0f,
@@ -45,6 +50,8 @@ data class CopilotUiState(
     val effectsStatus: AudioEffectsStatus = AudioEffectsStatus(),
     val callStatus: CallStatus = CallStatus.IDLE,
     val isSpeakerphoneOn: Boolean = false,
+    val hasMicPermission: Boolean = false,
+    val hasNotificationPermission: Boolean = true,
     val hasPhoneStatePermission: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val isHudVisible: Boolean = false,
@@ -152,14 +159,21 @@ class CopilotEngine(private val application: Application) {
             }
         },
         onStatusChanged = { status ->
-            _uiState.update { it.copy(listenerStatus = status) }
+            _uiState.update { current ->
+                // Preserve "Answering..." while Gemini is streaming unless OS muted or waiting for mic.
+                if (current.isGenerating && (status == "Listening to HR..." || status == "Hearing HR...")) {
+                    current
+                } else {
+                    current.copy(listenerStatus = status)
+                }
+            }
         },
         onError = { err ->
             _uiState.update {
                 it.copy(
                     isListening = false,
                     micLevel = 0f,
-                    listenerStatus = "Stopped",
+                    listenerStatus = if (it.isHrServiceArmed) "Armed — Waiting for call" else "Stopped",
                     errorMessage = err
                 )
             }
@@ -178,14 +192,16 @@ class CopilotEngine(private val application: Application) {
             _uiState.update { it.copy(micLevel = rms) }
         },
         onStatusChanged = { status ->
-            _uiState.update { it.copy(listenerStatus = status) }
+            _uiState.update { current ->
+                if (current.isGenerating) current else current.copy(listenerStatus = status)
+            }
         },
         onFatalError = { error ->
             _uiState.update {
                 it.copy(
                     isListening = false,
                     micLevel = 0f,
-                    listenerStatus = "Stopped",
+                    listenerStatus = if (it.isHrServiceArmed) "Armed — Waiting for call" else "Stopped",
                     errorMessage = error
                 )
             }
@@ -195,7 +211,7 @@ class CopilotEngine(private val application: Application) {
     init {
         refreshDocuments()
         refreshPermissionsAndAudioState()
-        if (_uiState.value.settings.autoDetectCalls) {
+        if (_uiState.value.settings.autoDetectCalls || _uiState.value.settings.hrLiveCallMode) {
             callStateMonitor.start()
         }
         startSpeakerphoneMonitor()
@@ -214,13 +230,35 @@ class CopilotEngine(private val application: Application) {
     fun markServicePromoted() {
         servicePromotedForToken = sessionToken.get()
         serviceWatchdogJob?.cancel()
+        _uiState.update { it.copy(isSessionActive = true, isHrServiceArmed = it.settings.hrLiveCallMode) }
+    }
+
+    fun markServiceArmed() {
+        servicePromotedForToken = sessionToken.get()
+        serviceWatchdogJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isSessionActive = true,
+                isHrServiceArmed = true,
+                isListening = false,
+                listenerStatus = if (it.callStatus == CallStatus.ACTIVE) {
+                    "Call active — starting..."
+                } else {
+                    "Armed — Waiting for call"
+                }
+            )
+        }
+        // If a call is already active when HR Live Call Mode finishes arming, begin capture right away.
+        if (_uiState.value.callStatus == CallStatus.ACTIVE && hasMicPermission()) {
+            startCaptureInternal()
+        }
     }
 
     fun onForegroundServiceFailed(reason: String) {
         serviceWatchdogJob?.cancel()
-        _uiState.update { it.copy(infoMessage = reason) }
+        _uiState.update { it.copy(isHrServiceArmed = false, infoMessage = reason) }
         // Fall back to direct in-app capture so Start Live Listening still works.
-        if (_uiState.value.isSessionActive && !_uiState.value.isListening) {
+        if (_uiState.value.isSessionActive && !_uiState.value.isListening && _uiState.value.callStatus == CallStatus.ACTIVE) {
             startCaptureInternal()
         }
     }
@@ -229,20 +267,37 @@ class CopilotEngine(private val application: Application) {
         pendingAutoShowHud = true
     }
 
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(application, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun hasNotificationPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(application, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
     fun refreshPermissionsAndAudioState() {
+        val hasMic = hasMicPermission()
+        val hasNotif = hasNotificationPermission()
         val hasPhone = callStateMonitor.hasPhoneStatePermission()
         val hasOverlay = hudController.canDrawOverlays()
         val speakerOn = callStateMonitor.isSpeakerphoneOn()
         val showingNow = hudController.isShowing()
         _uiState.update {
             it.copy(
+                hasMicPermission = hasMic,
+                hasNotificationPermission = hasNotif,
                 hasPhoneStatePermission = hasPhone,
                 hasOverlayPermission = hasOverlay,
                 isSpeakerphoneOn = speakerOn,
                 isHudVisible = showingNow
             )
         }
-        if (hasPhone && _uiState.value.settings.autoDetectCalls) {
+        val state = _uiState.value
+        if (hasPhone && (state.settings.autoDetectCalls || state.settings.hrLiveCallMode)) {
             callStateMonitor.start()
         }
         // Automatically enable & show HUD right after the user returns from granting overlay permission.
@@ -263,7 +318,7 @@ class CopilotEngine(private val application: Application) {
         speakerPollJob = scope.launch {
             while (isActive) {
                 val state = _uiState.value
-                if (state.isSessionActive || state.callStatus != CallStatus.IDLE || hudController.isShowing()) {
+                if (state.isSessionActive || state.isHrServiceArmed || state.callStatus != CallStatus.IDLE || hudController.isShowing()) {
                     val spk = callStateMonitor.isSpeakerphoneOn()
                     if (spk != state.isSpeakerphoneOn) {
                         _uiState.update { it.copy(isSpeakerphoneOn = spk) }
@@ -295,21 +350,83 @@ class CopilotEngine(private val application: Application) {
                         listenerStatus = "Incoming call ringing..."
                     )
                 }
+                if (state.settings.hrLiveCallMode && state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
+                    hudController.show(_uiState.value, resetPosition = false)
+                }
             }
 
             CallStatus.ACTIVE -> {
-                val shouldPromptConsent = !state.isListening
-                _uiState.update {
-                    it.copy(
-                        callStatus = CallStatus.ACTIVE,
-                        isSpeakerphoneOn = speakerOn,
-                        needsCallConsentPrompt = shouldPromptConsent,
-                        listenerStatus = if (it.isListening) {
-                            "Live call active — listening"
-                        } else {
-                            "Call detected — turn on speakerphone & confirm consent"
+                if (state.settings.hrLiveCallMode) {
+                    val micOk = hasMicPermission()
+                    if (state.isListening) {
+                        _uiState.update {
+                            it.copy(
+                                callStatus = CallStatus.ACTIVE,
+                                isSpeakerphoneOn = speakerOn,
+                                needsCallConsentPrompt = false
+                            )
                         }
-                    )
+                    } else if (micOk && (CallCopilotService.isServiceRunning || state.isHrServiceArmed)) {
+                        // Service was armed from foreground — start AudioRecord with zero taps during the call!
+                        CallCopilotService.cancelCallStartPromptNotification(application)
+                        _uiState.update {
+                            it.copy(
+                                callStatus = CallStatus.ACTIVE,
+                                isSpeakerphoneOn = speakerOn,
+                                needsCallConsentPrompt = false,
+                                listenerStatus = "Starting mic for HR call..."
+                            )
+                        }
+                        startCaptureInternal()
+                    } else if (micOk) {
+                        // Best effort if app wasn't armed yet (Android 14+ may block background FGS start).
+                        val token = sessionToken.incrementAndGet()
+                        val started = CallCopilotService.startService(application, token)
+                        if (started) {
+                            _uiState.update {
+                                it.copy(
+                                    callStatus = CallStatus.ACTIVE,
+                                    isSpeakerphoneOn = speakerOn,
+                                    isSessionActive = true,
+                                    needsCallConsentPrompt = false,
+                                    listenerStatus = "Starting mic for HR call..."
+                                )
+                            }
+                        } else {
+                            CallCopilotService.showCallStartPromptNotification(application)
+                            _uiState.update {
+                                it.copy(
+                                    callStatus = CallStatus.ACTIVE,
+                                    isSpeakerphoneOn = speakerOn,
+                                    needsCallConsentPrompt = true,
+                                    listenerStatus = "Tap notification to start listening"
+                                )
+                            }
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                callStatus = CallStatus.ACTIVE,
+                                isSpeakerphoneOn = speakerOn,
+                                needsCallConsentPrompt = true,
+                                listenerStatus = "Mic permission required"
+                            )
+                        }
+                    }
+                } else {
+                    val shouldPromptConsent = !state.isListening
+                    _uiState.update {
+                        it.copy(
+                            callStatus = CallStatus.ACTIVE,
+                            isSpeakerphoneOn = speakerOn,
+                            needsCallConsentPrompt = shouldPromptConsent,
+                            listenerStatus = if (it.isListening) {
+                                "Listening to HR..."
+                            } else {
+                                "Call detected — turn on speakerphone & confirm consent"
+                            }
+                        )
+                    }
                 }
                 if (state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
                     hudController.show(_uiState.value, resetPosition = false)
@@ -317,7 +434,9 @@ class CopilotEngine(private val application: Application) {
             }
 
             CallStatus.IDLE -> {
+                CallCopilotService.cancelCallStartPromptNotification(application)
                 val wasInCall = prev == CallStatus.ACTIVE || prev == CallStatus.RINGING
+                val keepArmed = state.settings.hrLiveCallMode && CallCopilotService.isServiceRunning
                 _uiState.update {
                     it.copy(
                         callStatus = CallStatus.IDLE,
@@ -326,13 +445,106 @@ class CopilotEngine(private val application: Application) {
                     )
                 }
                 if (wasInCall && state.settings.autoPauseOnCallEnd && state.isListening) {
-                    pauseListening("Call ended — Listening paused")
+                    pauseListening(
+                        if (keepArmed) "Call ended — Armed for next call"
+                        else "Call ended — Listening paused"
+                    )
+                } else if (wasInCall && keepArmed && !state.isListening) {
+                    _uiState.update { it.copy(listenerStatus = "Armed — Waiting for call") }
                 }
             }
         }
     }
 
+    fun setHrLiveCallMode(enabled: Boolean) {
+        prefs.setHrLiveCallMode(enabled)
+        if (enabled) {
+            prefs.setAutoDetectCalls(true)
+            prefs.setFloatingHudEnabled(true)
+            val updated = _uiState.value.settings.copy(
+                hrLiveCallMode = true,
+                autoDetectCalls = true,
+                floatingHudEnabled = true
+            )
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    errorMessage = null
+                )
+            }
+            if (callStateMonitor.hasPhoneStatePermission()) {
+                callStateMonitor.start()
+            }
+            if (!hasMicPermission()) {
+                _uiState.update {
+                    it.copy(
+                        isHrServiceArmed = false,
+                        infoMessage = "Grant Microphone permission in Settings to arm HR Live Call Mode."
+                    )
+                }
+                return
+            }
+            if (_uiState.value.callStatus == CallStatus.ACTIVE) {
+                startListeningFromForeground()
+                return
+            }
+            val token = sessionToken.incrementAndGet()
+            servicePromotedForToken = -1L
+            _uiState.update {
+                it.copy(
+                    isSessionActive = true,
+                    isHrServiceArmed = true,
+                    listenerStatus = "Arming HR Live Call Mode..."
+                )
+            }
+            val armed = CallCopilotService.armService(application, token)
+            if (armed) {
+                serviceWatchdogJob?.cancel()
+                serviceWatchdogJob = scope.launch {
+                    delay(1200L)
+                    if (sessionToken.get() == token && servicePromotedForToken != token && _uiState.value.settings.hrLiveCallMode) {
+                        _uiState.update {
+                            it.copy(
+                                isHrServiceArmed = true,
+                                listenerStatus = "Armed — Waiting for call"
+                            )
+                        }
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        infoMessage = if (hudController.canDrawOverlays()) {
+                            "HR Live Call Mode armed — auto-starts on next call."
+                        } else {
+                            "HR Live Call Mode armed! Grant Floating HUD overlay for on-screen answers."
+                        }
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isHrServiceArmed = false,
+                        infoMessage = "System blocked standby service; open Battery → Unrestricted in App Info."
+                    )
+                }
+            }
+        } else {
+            val updated = _uiState.value.settings.copy(hrLiveCallMode = false)
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    isHrServiceArmed = false
+                )
+            }
+            if (!_uiState.value.isListening) {
+                stopSession(fromService = false)
+            }
+            _uiState.update { it.copy(infoMessage = "HR Live Call Mode turned off.") }
+        }
+    }
+
     fun startListeningFromForeground() {
+        CallCopilotService.cancelCallStartPromptNotification(application)
         val token = sessionToken.incrementAndGet()
         servicePromotedForToken = -1L
         val state = _uiState.value
@@ -340,6 +552,7 @@ class CopilotEngine(private val application: Application) {
         _uiState.update {
             it.copy(
                 isSessionActive = true,
+                isHrServiceArmed = state.settings.hrLiveCallMode,
                 needsCallConsentPrompt = false,
                 errorMessage = null,
                 listenerStatus = "Starting microphone..."
@@ -386,7 +599,8 @@ class CopilotEngine(private val application: Application) {
             AudioCaptureEngineMode.GEMINI_AUDIO_VAD -> {
                 speechListener.stop(notifyStatus = false)
                 audioRecordEngine.start(
-                    enableAecAndNs = state.settings.enableAecAndNs,
+                    enableAec = state.settings.enableAecAndNs,
+                    enableNoiseSuppressor = state.settings.enableNoiseSuppressor,
                     silenceTimeoutMs = state.settings.silenceTimeoutMs
                 )
             }
@@ -400,7 +614,7 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
-    fun pauseListening(statusText: String = "Paused") {
+    fun pauseListening(statusText: String = if (_uiState.value.isHrServiceArmed) "Armed — Waiting for call" else "Paused") {
         serviceWatchdogJob?.cancel()
         audioRecordEngine.stop(notifyStatus = false)
         speechListener.stop(notifyStatus = false)
@@ -416,7 +630,7 @@ class CopilotEngine(private val application: Application) {
     }
 
     fun resumeListening() {
-        if (!_uiState.value.isSessionActive) {
+        if (!_uiState.value.isSessionActive && !_uiState.value.isHrServiceArmed) {
             openMainActivity()
             return
         }
@@ -424,7 +638,7 @@ class CopilotEngine(private val application: Application) {
     }
 
     private fun resumeOrOpenApp() {
-        if (_uiState.value.isSessionActive) {
+        if (_uiState.value.isSessionActive || _uiState.value.isHrServiceArmed) {
             startCaptureInternal()
         } else {
             openMainActivity(autoPromptStart = true)
@@ -433,7 +647,7 @@ class CopilotEngine(private val application: Application) {
 
     private fun confirmCallConsentAndListenFromHud() {
         _uiState.update { it.copy(needsCallConsentPrompt = false) }
-        if (_uiState.value.isSessionActive) {
+        if (_uiState.value.isSessionActive || _uiState.value.isHrServiceArmed) {
             startCaptureInternal()
         } else {
             // Android 14+ requires starting a new microphone foreground service from the foreground UI.
@@ -444,6 +658,7 @@ class CopilotEngine(private val application: Application) {
     fun stopSession(fromService: Boolean = false) {
         val stopToken = sessionToken.incrementAndGet()
         serviceWatchdogJob?.cancel()
+        CallCopilotService.cancelCallStartPromptNotification(application)
         // Keep any already-in-flight answer streaming cleanly instead of cutting it off mid-sentence.
         audioRecordEngine.stop(notifyStatus = false)
         speechListener.stop(notifyStatus = false)
@@ -454,6 +669,7 @@ class CopilotEngine(private val application: Application) {
         _uiState.update {
             it.copy(
                 isSessionActive = false,
+                isHrServiceArmed = false,
                 isListening = false,
                 isSpeakingDetected = false,
                 isHudVisible = false,
@@ -569,7 +785,7 @@ class CopilotEngine(private val application: Application) {
             _uiState.update {
                 it.copy(
                     partialTranscript = "Sending ${durationLabel}s audio clip...",
-                    listenerStatus = "Streaming answer...",
+                    listenerStatus = "Answering...",
                     isGenerating = true,
                     currentFirstTokenMs = null,
                     currentTotalMs = null,
@@ -621,10 +837,10 @@ class CopilotEngine(private val application: Application) {
                         it.copy(
                             isGenerating = false,
                             partialTranscript = "",
-                            listenerStatus = if (it.isListening) {
-                                "Listening (skipped ${durationLabel}s noise/small talk)"
-                            } else {
-                                "Ready (last clip skipped by filter)"
+                            listenerStatus = when {
+                                it.isListening -> "Listening to HR..."
+                                it.isHrServiceArmed -> "Armed — Waiting for call"
+                                else -> "Ready (last clip skipped by filter)"
                             }
                         )
                     }
@@ -640,7 +856,7 @@ class CopilotEngine(private val application: Application) {
                                 isGenerating = false,
                                 partialTranscript = "",
                                 lastQuestion = result.transcript,
-                                listenerStatus = "Retrying as text..."
+                                listenerStatus = "Answering..."
                             )
                         }
                         askQuestion(result.transcript, state.settings.answerMode)
@@ -677,7 +893,11 @@ class CopilotEngine(private val application: Application) {
                         isGenerating = false,
                         currentFirstTokenMs = result.firstTokenMs,
                         currentTotalMs = result.totalMs,
-                        listenerStatus = if (current.isListening) "Listening (VAD ready)" else "Ready",
+                        listenerStatus = when {
+                            current.isListening -> "Listening to HR..."
+                            current.isHrServiceArmed -> "Armed — Waiting for call"
+                            else -> "Ready"
+                        },
                         history = (listOf(entry) + current.history).take(30)
                     )
                 }
@@ -688,7 +908,11 @@ class CopilotEngine(private val application: Application) {
                     it.copy(
                         isGenerating = false,
                         partialTranscript = "",
-                        listenerStatus = if (it.isListening) "Listening (VAD ready)" else "Ready",
+                        listenerStatus = when {
+                            it.isListening -> "Listening to HR..."
+                            it.isHrServiceArmed -> "Armed — Waiting for call"
+                            else -> "Ready"
+                        },
                         errorMessage = e.message ?: "Audio streaming failed."
                     )
                 }
@@ -733,7 +957,7 @@ class CopilotEngine(private val application: Application) {
                     currentFirstTokenMs = null,
                     currentTotalMs = null,
                     errorMessage = null,
-                    listenerStatus = "Streaming answer..."
+                    listenerStatus = "Answering..."
                 )
             }
             try {
@@ -780,7 +1004,11 @@ class CopilotEngine(private val application: Application) {
                         isGenerating = false,
                         currentFirstTokenMs = result.firstTokenMs,
                         currentTotalMs = result.totalMs,
-                        listenerStatus = if (current.isListening) "Listening (VAD ready)" else "Ready",
+                        listenerStatus = when {
+                            current.isListening -> "Listening to HR..."
+                            current.isHrServiceArmed -> "Armed — Waiting for call"
+                            else -> "Ready"
+                        },
                         history = (listOf(entry) + current.history).take(30)
                     )
                 }
@@ -790,7 +1018,11 @@ class CopilotEngine(private val application: Application) {
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
-                        listenerStatus = if (it.isListening) "Listening (VAD ready)" else "Ready",
+                        listenerStatus = when {
+                            it.isListening -> "Listening to HR..."
+                            it.isHrServiceArmed -> "Armed — Waiting for call"
+                            else -> "Ready"
+                        },
                         errorMessage = e.message ?: "Failed to get answer from Gemini."
                     )
                 }
@@ -814,7 +1046,7 @@ class CopilotEngine(private val application: Application) {
         audioRecordEngine.updateSilenceTimeout(updated.silenceTimeoutMs)
         speechListener.updateConfig(updated.speechLanguage.tag, updated.silenceTimeoutMs)
 
-        if (updated.autoDetectCalls) {
+        if (updated.autoDetectCalls || updated.hrLiveCallMode) {
             callStateMonitor.start()
         } else {
             callStateMonitor.stop()
@@ -829,15 +1061,21 @@ class CopilotEngine(private val application: Application) {
             )
         }
 
+        if (old.hrLiveCallMode != updated.hrLiveCallMode) {
+            setHrLiveCallMode(updated.hrLiveCallMode)
+        }
+
         if (updated.floatingHudEnabled && hudController.canDrawOverlays()) {
             hudController.show(_uiState.value, resetPosition = true)
         } else if (!updated.floatingHudEnabled && hudController.isShowing()) {
             hudController.hide()
         }
 
-        // If the user switched audio engine or AEC while actively listening, seamlessly restart capture.
+        // If the user switched audio engine, NoiseSuppressor, or AEC while actively listening, seamlessly restart capture.
         if (_uiState.value.isListening &&
-            (old.audioEngineMode != updated.audioEngineMode || old.enableAecAndNs != updated.enableAecAndNs)
+            (old.audioEngineMode != updated.audioEngineMode ||
+                old.enableAecAndNs != updated.enableAecAndNs ||
+                old.enableNoiseSuppressor != updated.enableNoiseSuppressor)
         ) {
             pauseListening("Switching audio engine...")
             startCaptureInternal()
@@ -924,7 +1162,11 @@ class CopilotEngine(private val application: Application) {
                 currentFirstTokenMs = null,
                 currentTotalMs = null,
                 errorMessage = null,
-                listenerStatus = if (it.isListening) "Listening (VAD ready)" else "Ready"
+                listenerStatus = when {
+                    it.isListening -> "Listening to HR..."
+                    it.isHrServiceArmed -> "Armed — Waiting for call"
+                    else -> "Ready"
+                }
             )
         }
     }

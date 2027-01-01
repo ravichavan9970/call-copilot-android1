@@ -160,13 +160,14 @@ data class AppSettings(
     val autoAnswer: Boolean = true,
     val customRoleContext: String = "",
     val tipDismissed: Boolean = false,
-    // v1.1+ Real-time live call settings (AEC defaults OFF so speakerphone caller audio isn't cancelled!)
+    // v1.2 HR Live Call Mode settings
+    val hrLiveCallMode: Boolean = false,
     val audioEngineMode: AudioCaptureEngineMode = AudioCaptureEngineMode.GEMINI_AUDIO_VAD,
+    val enableNoiseSuppressor: Boolean = true,
     val enableAecAndNs: Boolean = false,
     val questionsOnly: Boolean = true,
     val ignoreOwnVoice: Boolean = false,
     val autoDetectCalls: Boolean = true,
     val autoPauseOnCallEnd: Boolean = true,
-    val floatingHudEnabled: Boolean = false,
-    val showVoipGuide: Boolean = false
+    val floatingHudEnabled: Boolean = true
 )

@@ -57,6 +57,7 @@ class FloatingHudController(
     private var bodyContainer: LinearLayout? = null
     private var consentBanner: LinearLayout? = null
     private var consentText: TextView? = null
+    private var consentActionBtn: Button? = null
     private var transcriptText: TextView? = null
     private var answerText: TextView? = null
     private var latencyText: TextView? = null
@@ -337,6 +338,7 @@ class FloatingHudController(
             ).apply { topMargin = (6 * density).toInt() }
             setOnClickListener { onConfirmConsentAndStart() }
         }
+        consentActionBtn = consentAction
         consentBox.addView(consentMsg)
         consentBox.addView(consentAction)
         consentBanner = consentBox
@@ -414,15 +416,23 @@ class FloatingHudController(
         val density = context.resources.displayMetrics.density
         val activeColor = when {
             state.effectsStatus.micSilencedByOs -> "#FB7185"
+            state.effectsStatus.waitingForMic -> "#F59E0B"
+            state.isGenerating -> "#2DD4BF"
+            state.isSpeakingDetected -> "#34D399"
             state.isListening -> "#34D399"
+            state.isHrServiceArmed -> "#2DD4BF"
             state.callStatus == CallStatus.ACTIVE -> "#F59E0B"
             else -> "#64748B"
         }
         statusDot?.background = roundedBg(activeColor, 4 * density)
         statusText?.text = when {
-            state.effectsStatus.micSilencedByOs -> "Mic Muted (OS)"
-            state.isListening && state.effectsStatus.aecActive -> "Live · AEC"
-            state.isListening -> "Live · Caller"
+            state.effectsStatus.micSilencedByOs -> "Mic muted by Android OS"
+            state.effectsStatus.waitingForMic -> "Waiting for mic..."
+            state.isGenerating -> "Answering..."
+            state.isSpeakingDetected -> "Hearing HR..."
+            state.isListening && state.effectsStatus.aecActive -> "Listening to HR (AEC)"
+            state.isListening -> "Listening to HR..."
+            state.isHrServiceArmed -> "Armed — Waiting for call"
             state.callStatus == CallStatus.ACTIVE -> "Call Active"
             else -> "Paused"
         }
@@ -440,13 +450,19 @@ class FloatingHudController(
         modeChip?.text = state.settings.answerMode.label
         pauseBtn?.text = if (state.isListening) "⏸" else "▶"
 
-        val showConsent = state.needsCallConsentPrompt && !state.isListening
+        val showConsent = (state.needsCallConsentPrompt && !state.isListening) ||
+            (state.callStatus == CallStatus.ACTIVE && !state.isSpeakerphoneOn)
+        val showConsentButton = state.needsCallConsentPrompt && !state.isListening
         consentBanner?.visibility = if (showConsent) View.VISIBLE else View.GONE
+        consentActionBtn?.visibility = if (showConsentButton) View.VISIBLE else View.GONE
         if (showConsent) {
-            consentText?.text = if (state.isSpeakerphoneOn) {
-                "Call active (Speakerphone ON). Confirm consent to start listening."
-            } else {
-                "Call active — turn on Speakerphone and confirm consent to listen."
+            consentText?.text = when {
+                showConsentButton && state.isSpeakerphoneOn ->
+                    "Call active (Speakerphone ON). Confirm consent to start listening."
+                showConsentButton ->
+                    "Call active — turn on Speakerphone and confirm consent to listen."
+                else ->
+                    "Tap Speakerphone so I can hear the HR clearly (ensure consent)."
             }
         }
 

@@ -160,6 +160,30 @@ private fun CallCopilotRoot(
         }
     }
 
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissions()
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (granted) "Microphone permission granted."
+                else "Microphone permission is required for live calls."
+            )
+        }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissions()
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (granted) "Notification permission granted."
+                else "Enable notifications so the ongoing listening status stays visible."
+            )
+        }
+    }
+
     val documentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -178,6 +202,81 @@ private fun CallCopilotRoot(
                 Uri.parse("package:${context.packageName}")
             )
             context.startActivity(intent)
+        }
+    }
+
+    val hrPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        viewModel.refreshPermissions()
+        if (micGranted) {
+            viewModel.setHrLiveCallMode(true)
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Microphone permission is needed for HR Live Call Mode.")
+            }
+        }
+    }
+
+    val checklistPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshPermissions()
+        if (!Settings.canDrawOverlays(context)) {
+            openOverlaySettings()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("All permissions granted! HR Live Call Mode is ready.")
+            }
+        }
+    }
+
+    val missingRuntimePermissions: () -> List<String> = {
+        buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.READ_PHONE_STATE)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val handleToggleHrLiveCallMode: (Boolean) -> Unit = { enabled ->
+        if (!enabled) {
+            viewModel.setHrLiveCallMode(false)
+        } else {
+            val missing = missingRuntimePermissions()
+            if (missing.isEmpty()) {
+                viewModel.setHrLiveCallMode(true)
+            } else {
+                hrPermissionsLauncher.launch(missing.toTypedArray())
+            }
+        }
+    }
+
+    val handleGrantAllMissingPermissions: () -> Unit = {
+        val missing = missingRuntimePermissions()
+        if (missing.isNotEmpty()) {
+            checklistPermissionsLauncher.launch(missing.toTypedArray())
+        } else if (!Settings.canDrawOverlays(context)) {
+            openOverlaySettings()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("All HR Live Call permissions are already granted.")
+            }
         }
     }
 
@@ -251,11 +350,16 @@ private fun CallCopilotRoot(
                     state = state,
                     onToggleListening = {
                         if (state.isListening) {
-                            viewModel.stopSession()
+                            if (state.settings.hrLiveCallMode && state.isHrServiceArmed) {
+                                viewModel.pauseListening("Paused — HR Mode still armed")
+                            } else {
+                                viewModel.stopSession()
+                            }
                         } else {
                             requestStartWithPermissions()
                         }
                     },
+                    onToggleHrLiveCallMode = handleToggleHrLiveCallMode,
                     onConfirmConsentAndListen = requestStartWithPermissions,
                     onToggleHud = {
                         if (!state.hasOverlayPermission) {
@@ -303,10 +407,20 @@ private fun CallCopilotRoot(
                     state = state,
                     onSave = viewModel::saveSettings,
                     onTestConnection = viewModel::testGeminiConnection,
+                    onToggleHrLiveCallMode = handleToggleHrLiveCallMode,
+                    onRequestMicPermission = {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
                     onRequestPhonePermission = {
                         phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                     },
-                    onOpenOverlaySettings = openOverlaySettings
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onOpenOverlaySettings = openOverlaySettings,
+                    onGrantAllMissingPermissions = handleGrantAllMissingPermissions
                 )
             }
         }

@@ -13,7 +13,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<CopilotUiState> = engine.uiState
 
     fun startListening() = engine.startListeningFromForeground()
-    fun pauseListening() = engine.pauseListening()
+    fun pauseListening(statusText: String? = null) {
+        if (statusText != null) engine.pauseListening(statusText) else engine.pauseListening()
+    }
     fun stopSession() = engine.stopSession()
     fun askNow() = engine.askNowMidUtterance()
     fun askQuestion(question: String, overrideMode: AnswerMode? = null) =
@@ -24,6 +26,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun markPendingAutoShowHud() = engine.markPendingAutoShowHud()
     fun setIgnoreOwnVoiceQuick(enabled: Boolean) = engine.setIgnoreOwnVoiceQuick(enabled)
     fun setQuestionsOnlyQuick(enabled: Boolean) = engine.setQuestionsOnlyQuick(enabled)
+    fun setHrLiveCallMode(enabled: Boolean) = engine.setHrLiveCallMode(enabled)
     fun saveSettings(updated: AppSettings) = engine.saveSettings(updated)
     fun testGeminiConnection(apiKey: String, modelId: String) =
         engine.testGeminiConnection(apiKey, modelId)

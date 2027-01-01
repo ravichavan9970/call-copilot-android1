@@ -27,19 +27,17 @@ data class AudioEffectsStatus(
     val agcActive: Boolean = false,
     val usingVoiceCommSource: Boolean = false,
     val micSilencedByOs: Boolean = false,
+    val waitingForMic: Boolean = false,
     val sourceLabel: String = "Idle"
 )
 
 /**
- * Continuous 16 kHz mono PCM16 capture loop backed by AudioRecord.
+ * Continuous 16 kHz mono PCM16 capture loop backed by AudioRecord with automatic
+ * 1.5-second retry recovery whenever the Phone app briefly holds the mic or audio focus changes.
  *
- * IMPORTANT FOR SPEAKERPHONE CALLS:
- * When `enableAecAndNs` is FALSE (default), this uses `VOICE_RECOGNITION` (falling back to `MIC`)
- * WITHOUT AcousticEchoCanceler—because AEC is specifically designed to ERASE speakerphone output
- * (the caller's voice!) from the microphone stream.
- *
- * Also detects Android 10+ concurrent-capture silencing (`isClientSilenced` / pure-zero frames)
- * and notifies the UI immediately instead of silently pretending to listen.
+ * Defaults to `MediaRecorder.AudioSource.VOICE_RECOGNITION` (fallback `MIC`) with
+ * `NoiseSuppressor` + `AutomaticGainControl` ON and optional `AcousticEchoCanceler`
+ * (kept OFF by default on speakerphone calls so the remote HR caller isn't cancelled out).
  */
 class AudioRecordEngine(
     private val context: Context,
@@ -61,7 +59,11 @@ class AudioRecordEngine(
     @Volatile
     private var vad = VoiceActivityDetector()
 
-    fun start(enableAecAndNs: Boolean, silenceTimeoutMs: Long) {
+    fun start(
+        enableAec: Boolean,
+        enableNoiseSuppressor: Boolean,
+        silenceTimeoutMs: Long
+    ) {
         val mySessionId = activeSessionId.incrementAndGet()
         val previousJob = captureJob
         val previousRecord = activeRecord
@@ -80,213 +82,204 @@ class AudioRecordEngine(
             }
 
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            var record: AudioRecord? = null
-            var aec: AcousticEchoCanceler? = null
-            var ns: NoiseSuppressor? = null
-            var agc: AutomaticGainControl? = null
-            var lastSpeakingState = false
-            var zeroFramesStreak = 0
-            var lastSilenceCheckMs = 0L
-            var reportedSilenced = false
 
-            try {
-                val minBuf = AudioRecord.getMinBufferSize(
-                    WavEncoder.DEFAULT_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )
-                if (minBuf <= 0) {
-                    if (activeSessionId.get() == mySessionId) {
-                        onError("AudioRecord failed to query buffer size on this device.")
-                    }
-                    return@launch
+            val minBuf = AudioRecord.getMinBufferSize(
+                WavEncoder.DEFAULT_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) {
+                if (activeSessionId.get() == mySessionId) {
+                    onError("AudioRecord failed to query buffer size on this device.")
                 }
-                val bufferSize = maxOf(minBuf * 2, VadFrameBytes)
+                return@launch
+            }
+            val bufferSize = maxOf(minBuf * 2, VadFrameBytes)
+            val sourceOrder = listOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_REC",
+                MediaRecorder.AudioSource.MIC to "MIC"
+            )
 
-                // Speakerphone caller capture MUST prefer VOICE_RECOGNITION / MIC without AEC,
-                // otherwise Android's echo canceler strips out the caller's voice from the speaker.
-                val sourceOrder = if (enableAecAndNs) {
-                    listOf(
-                        MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMM",
-                        MediaRecorder.AudioSource.MIC to "MIC"
-                    )
-                } else {
-                    listOf(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_REC",
-                        MediaRecorder.AudioSource.MIC to "MIC"
-                    )
-                }
+            // Outer retry loop: never crash or permanently abort when Phone app briefly holds the mic.
+            while (isActive && !stopFlag.get() && activeSessionId.get() == mySessionId) {
+                var record: AudioRecord? = null
+                var aec: AcousticEchoCanceler? = null
+                var ns: NoiseSuppressor? = null
+                var agc: AutomaticGainControl? = null
+                var shouldRetryAfterCleanup = false
 
-                var chosenLabel = "MIC"
-                var usingVoiceComm = false
-                for (attempt in 0 until 3) {
-                    if (!isActive || stopFlag.get() || activeSessionId.get() != mySessionId) return@launch
+                try {
+                    var chosenLabel = "MIC"
                     for ((source, label) in sourceOrder) {
-                        record = createAudioRecord(source, bufferSize)
-                        if (record != null) {
+                        val candidate = createAudioRecord(source, bufferSize)
+                        if (candidate != null) {
+                            record = candidate
                             chosenLabel = label
-                            usingVoiceComm = source == MediaRecorder.AudioSource.VOICE_COMMUNICATION
                             break
                         }
                     }
-                    if (record != null) break
-                    delay(180L)
-                }
 
-                if (record == null) {
-                    if (activeSessionId.get() == mySessionId) {
-                        onError("Microphone blocked by another app or active call. On Android 10+, use a second device on speaker if your phone locks the mic during calls.")
-                    }
-                    return@launch
-                }
-                activeRecord = record
-
-                var aecActive = false
-                var nsActive = false
-                var agcActive = false
-                val sessionId = record.audioSessionId
-                if (enableAecAndNs) {
-                    runCatching {
-                        if (AcousticEchoCanceler.isAvailable()) {
-                            aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-                            aecActive = aec?.enabled == true
-                        }
-                    }
-                    runCatching {
-                        if (NoiseSuppressor.isAvailable()) {
-                            ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-                            nsActive = ns?.enabled == true
-                        }
-                    }
-                }
-                // Mild AGC helps lift distant speakerphone voices without cancelling speaker audio.
-                runCatching {
-                    if (AutomaticGainControl.isAvailable()) {
-                        agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
-                        agcActive = agc?.enabled == true
-                    }
-                }
-
-                if (activeSessionId.get() == mySessionId) {
-                    onEffectsStatus(
-                        AudioEffectsStatus(
-                            aecActive = aecActive,
-                            nsActive = nsActive,
-                            agcActive = agcActive,
-                            usingVoiceCommSource = usingVoiceComm,
-                            micSilencedByOs = false,
-                            sourceLabel = chosenLabel
-                        )
-                    )
-                }
-
-                record.startRecording()
-                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    if (activeSessionId.get() == mySessionId) {
-                        onError("Microphone recording did not start. Your phone may lock the mic during active cellular calls.")
-                    }
-                    return@launch
-                }
-
-                if (activeSessionId.get() == mySessionId) {
-                    onStatusChanged(
-                        if (aecActive) "Listening (AEC ON — may mute speaker caller)"
-                        else "Listening (Speakerphone caller mode)"
-                    )
-                }
-                val frame = ShortArray(VoiceActivityDetector.DEFAULT_FRAME_SIZE)
-
-                while (isActive && !stopFlag.get() && activeSessionId.get() == mySessionId) {
-                    val readCount = record.read(frame, 0, frame.size)
-                    if (readCount < 0) {
+                    if (record == null) {
                         if (activeSessionId.get() == mySessionId && !stopFlag.get()) {
-                            onStatusChanged("Mic busy during call ($readCount) — retrying...")
-                            delay(250L)
+                            onEffectsStatus(AudioEffectsStatus(waitingForMic = true, sourceLabel = "Retry"))
+                            onStatusChanged("Waiting for mic...")
                         }
+                        delay(MIC_RETRY_DELAY_MS)
                         continue
                     }
-                    if (readCount == 0) continue
 
-                    val slice = if (readCount == frame.size) frame else frame.copyOf(readCount)
-                    val isAllZero = isEffectivelyZero(slice)
-                    zeroFramesStreak = if (isAllZero) zeroFramesStreak + 1 else 0
+                    activeRecord = record
+                    var aecActive = false
+                    var nsActive = false
+                    var agcActive = false
+                    val sessionId = record.audioSessionId
 
-                    // Check Android 10+ concurrent capture silencing roughly once per second.
-                    val now = System.currentTimeMillis()
-                    if (now - lastSilenceCheckMs >= 1000L) {
-                        lastSilenceCheckMs = now
-                        val osSilenced = isClientSilencedByOs(sessionId) || zeroFramesStreak >= 120 // ~2.4s pure zeros
-                        if (osSilenced != reportedSilenced && activeSessionId.get() == mySessionId) {
-                            reportedSilenced = osSilenced
+                    if (enableAec) {
+                        runCatching {
+                            if (AcousticEchoCanceler.isAvailable()) {
+                                aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                                aecActive = aec?.enabled == true
+                            }
+                        }
+                    }
+                    if (enableNoiseSuppressor) {
+                        runCatching {
+                            if (NoiseSuppressor.isAvailable()) {
+                                ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                                nsActive = ns?.enabled == true
+                            }
+                        }
+                    }
+                    runCatching {
+                        if (AutomaticGainControl.isAvailable()) {
+                            agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                            agcActive = agc?.enabled == true
+                        }
+                    }
+
+                    record.startRecording()
+                    if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        if (activeSessionId.get() == mySessionId && !stopFlag.get()) {
+                            onEffectsStatus(AudioEffectsStatus(waitingForMic = true, sourceLabel = chosenLabel))
+                            onStatusChanged("Waiting for mic...")
+                        }
+                        shouldRetryAfterCleanup = true
+                    } else {
+                        if (activeSessionId.get() == mySessionId) {
                             onEffectsStatus(
                                 AudioEffectsStatus(
                                     aecActive = aecActive,
                                     nsActive = nsActive,
                                     agcActive = agcActive,
-                                    usingVoiceCommSource = usingVoiceComm,
-                                    micSilencedByOs = osSilenced,
+                                    usingVoiceCommSource = false,
+                                    micSilencedByOs = false,
+                                    waitingForMic = false,
                                     sourceLabel = chosenLabel
                                 )
                             )
-                            onStatusChanged(
-                                if (osSilenced) {
-                                    "Android muted mic during call (OS restriction)"
-                                } else {
-                                    if (aecActive) "Listening (AEC ON)" else "Listening (Speakerphone caller mode)"
+                            onStatusChanged("Listening to HR...")
+                        }
+
+                        var lastSpeakingState = false
+                        var zeroFramesStreak = 0
+                        var lastSilenceCheckMs = 0L
+                        var reportedSilenced = false
+                        val frame = ShortArray(VoiceActivityDetector.DEFAULT_FRAME_SIZE)
+
+                        while (isActive && !stopFlag.get() && activeSessionId.get() == mySessionId) {
+                            val readCount = record.read(frame, 0, frame.size)
+                            if (readCount < 0) {
+                                // Phone app or audio focus change interrupted AudioRecord — cleanly retry in 1.5s.
+                                if (activeSessionId.get() == mySessionId && !stopFlag.get()) {
+                                    onEffectsStatus(AudioEffectsStatus(waitingForMic = true, sourceLabel = chosenLabel))
+                                    onStatusChanged("Waiting for mic...")
                                 }
-                            )
+                                shouldRetryAfterCleanup = true
+                                break
+                            }
+                            if (readCount == 0) continue
+
+                            val slice = if (readCount == frame.size) frame else frame.copyOf(readCount)
+                            val isAllZero = isEffectivelyZero(slice)
+                            zeroFramesStreak = if (isAllZero) zeroFramesStreak + 1 else 0
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastSilenceCheckMs >= 1000L) {
+                                lastSilenceCheckMs = now
+                                val osSilenced = isClientSilencedByOs(sessionId) || zeroFramesStreak >= 120
+                                if (osSilenced != reportedSilenced && activeSessionId.get() == mySessionId) {
+                                    reportedSilenced = osSilenced
+                                    onEffectsStatus(
+                                        AudioEffectsStatus(
+                                            aecActive = aecActive,
+                                            nsActive = nsActive,
+                                            agcActive = agcActive,
+                                            usingVoiceCommSource = false,
+                                            micSilencedByOs = osSilenced,
+                                            waitingForMic = false,
+                                            sourceLabel = chosenLabel
+                                        )
+                                    )
+                                    onStatusChanged(
+                                        if (osSilenced) "Mic muted by Android OS"
+                                        else "Listening to HR..."
+                                    )
+                                }
+                            }
+
+                            val utterance = vad.processFrame(slice)
+                            if (activeSessionId.get() == mySessionId) {
+                                onRmsLevel(vad.lastNormalizedLevel)
+                                if (vad.isSpeaking != lastSpeakingState && !reportedSilenced) {
+                                    lastSpeakingState = vad.isSpeaking
+                                    onSpeechActive(lastSpeakingState)
+                                    onStatusChanged(
+                                        if (lastSpeakingState) "Hearing HR..." else "Listening to HR..."
+                                    )
+                                }
+                            }
+
+                            if (utterance != null && activeSessionId.get() == mySessionId) {
+                                val wav = WavEncoder.encodePcm16ToWav(
+                                    samples = utterance.samples,
+                                    normalizeQuietSpeech = true
+                                )
+                                onUtteranceReady(wav, utterance.durationMs)
+                            }
                         }
                     }
-
-                    val utterance = vad.processFrame(slice)
+                } catch (_: SecurityException) {
                     if (activeSessionId.get() == mySessionId) {
-                        onRmsLevel(vad.lastNormalizedLevel)
-                        if (vad.isSpeaking != lastSpeakingState && !reportedSilenced) {
-                            lastSpeakingState = vad.isSpeaking
-                            onSpeechActive(lastSpeakingState)
-                            onStatusChanged(
-                                if (lastSpeakingState) "Hearing speech..."
-                                else if (aecActive) "Listening (AEC ON)"
-                                else "Listening (Speakerphone caller mode)"
-                            )
+                        onError("Microphone permission is required for live listening.")
+                    }
+                    return@launch
+                } catch (_: Exception) {
+                    if (activeSessionId.get() == mySessionId && !stopFlag.get()) {
+                        onEffectsStatus(AudioEffectsStatus(waitingForMic = true, sourceLabel = "Retry"))
+                        onStatusChanged("Waiting for mic...")
+                    }
+                    shouldRetryAfterCleanup = true
+                } finally {
+                    if (activeRecord === record) activeRecord = null
+                    runCatching { aec?.release() }
+                    runCatching { ns?.release() }
+                    runCatching { agc?.release() }
+                    runCatching {
+                        if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            record.stop()
                         }
                     }
+                    runCatching { record?.release() }
+                }
 
-                    if (utterance != null && activeSessionId.get() == mySessionId) {
-                        val wav = WavEncoder.encodePcm16ToWav(
-                            samples = utterance.samples,
-                            normalizeQuietSpeech = true
-                        )
-                        onUtteranceReady(wav, utterance.durationMs)
-                    }
-                }
-            } catch (_: SecurityException) {
-                if (activeSessionId.get() == mySessionId) {
-                    onError("Microphone permission is required for live listening.")
-                }
-            } catch (e: Exception) {
-                if (activeSessionId.get() == mySessionId && !stopFlag.get()) {
-                    onError(e.message ?: "Live audio capture stopped unexpectedly.")
-                }
-            } finally {
-                if (activeRecord === record) {
-                    activeRecord = null
-                }
-                runCatching { aec?.release() }
-                runCatching { ns?.release() }
-                runCatching { agc?.release() }
-                runCatching {
-                    if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        record.stop()
-                    }
-                }
-                runCatching { record?.release() }
+                if (!shouldRetryAfterCleanup) break
+                delay(MIC_RETRY_DELAY_MS)
+            }
 
-                if (activeSessionId.get() == mySessionId) {
-                    onRmsLevel(0f)
-                    onSpeechActive(false)
-                    onEffectsStatus(AudioEffectsStatus())
-                }
+            if (activeSessionId.get() == mySessionId) {
+                onRmsLevel(0f)
+                onSpeechActive(false)
+                onEffectsStatus(AudioEffectsStatus())
             }
         }
     }
@@ -361,5 +354,6 @@ class AudioRecordEngine(
 
     companion object {
         private const val VadFrameBytes = VoiceActivityDetector.DEFAULT_FRAME_SIZE * 2 * 4
+        private const val MIC_RETRY_DELAY_MS = 1500L
     }
 }

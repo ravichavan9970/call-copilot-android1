@@ -65,6 +65,19 @@ class CallCopilotService : Service() {
             ACTION_SHOW_HUD -> {
                 engine.forceShowFloatingHud()
             }
+            ACTION_ARM -> {
+                if (token > 0L && token < engine.currentSessionToken()) {
+                    return START_STICKY
+                }
+                val promoted = promoteToForeground(engine.uiState.value)
+                if (promoted) {
+                    engine.markServiceArmed()
+                } else {
+                    isServiceRunning = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
             ACTION_START -> {
                 if (token > 0L && token < engine.currentSessionToken()) {
                     return START_STICKY
@@ -89,10 +102,10 @@ class CallCopilotService : Service() {
             serviceScope.launch {
                 engine.uiState
                     .distinctUntilChangedBy {
-                        "${it.isListening}|${it.listenerStatus}|${it.callStatus}|${it.isSpeakerphoneOn}|${it.needsCallConsentPrompt}|${it.isHudVisible}"
+                        "${it.isListening}|${it.isHrServiceArmed}|${it.isGenerating}|${it.listenerStatus}|${it.callStatus}|${it.isSpeakerphoneOn}|${it.needsCallConsentPrompt}|${it.effectsStatus.waitingForMic}|${it.effectsStatus.micSilencedByOs}|${it.isHudVisible}"
                     }
                     .collect { state ->
-                        if (state.isSessionActive) {
+                        if (state.isSessionActive || state.isHrServiceArmed) {
                             updateNotification(state)
                         }
                     }
@@ -140,7 +153,7 @@ class CallCopilotService : Service() {
         } else {
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_media_play,
-                "Resume",
+                if (state.isHrServiceArmed) "Listen" else "Resume",
                 serviceActionIntent(ACTION_RESUME, 2)
             ).build()
         }
@@ -158,15 +171,23 @@ class CallCopilotService : Service() {
         ).build()
 
         val title = when {
-            state.effectsStatus.micSilencedByOs -> "Mic muted by Android during call"
-            state.needsCallConsentPrompt && !state.isListening -> "Call detected — Confirm consent"
-            state.isListening && state.effectsStatus.aecActive -> "Call Copilot Listening (AEC On)"
-            state.isListening -> "Call Copilot Listening (Caller Mode)"
+            state.effectsStatus.micSilencedByOs -> "Mic muted by Android OS"
+            state.effectsStatus.waitingForMic -> "Waiting for mic..."
+            state.isGenerating -> "Answering..."
+            state.needsCallConsentPrompt && !state.isListening -> "Call detected — Tap to listen"
+            state.isListening && state.effectsStatus.aecActive -> "Listening to HR (AEC On)"
+            state.isListening -> "Listening to HR..."
+            state.isHrServiceArmed -> "HR Live Call Mode Armed"
             else -> "Call Copilot Paused"
         }
 
         val text = when {
-            state.needsCallConsentPrompt && !state.isListening -> "Turn on speakerphone and tap Resume to listen."
+            state.effectsStatus.micSilencedByOs -> "Your phone blocked mic capture during this call."
+            state.effectsStatus.waitingForMic -> "Phone app holds the mic — retrying automatically..."
+            state.isHrServiceArmed && !state.isListening && state.callStatus.name == "IDLE" ->
+                "Waiting for incoming or outgoing call..."
+            state.needsCallConsentPrompt && !state.isListening ->
+                "Turn on speakerphone and tap Resume to listen."
             state.partialTranscript.isNotBlank() -> state.partialTranscript
             state.lastQuestion.isNotBlank() -> "Last Q: ${state.lastQuestion}"
             else -> state.listenerStatus
@@ -201,16 +222,27 @@ class CallCopilotService : Service() {
 
     private fun ensureNotificationChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Live Listening Service",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Keeps Call Copilot microphone listening active during live calls."
-            setShowBadge(false)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Live Listening Service",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Keeps Call Copilot microphone listening active during live calls."
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
         }
-        nm.createNotificationChannel(channel)
+        if (nm.getNotificationChannel(CALL_PROMPT_CHANNEL_ID) == null) {
+            val alertChannel = NotificationChannel(
+                CALL_PROMPT_CHANNEL_ID,
+                "HR Call Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Prompts to start Call Copilot when an HR call connects and background mic start is restricted."
+            }
+            nm.createNotificationChannel(alertChannel)
+        }
     }
 
     override fun onDestroy() {
@@ -223,8 +255,11 @@ class CallCopilotService : Service() {
 
     companion object {
         const val CHANNEL_ID = "call_copilot_live_channel"
+        const val CALL_PROMPT_CHANNEL_ID = "call_copilot_call_prompt"
         private const val NOTIFICATION_ID = 2041
+        private const val CALL_PROMPT_NOTIFICATION_ID = 2042
 
+        const val ACTION_ARM = "com.callcopilot.app.action.ARM"
         const val ACTION_START = "com.callcopilot.app.action.START"
         const val ACTION_PAUSE = "com.callcopilot.app.action.PAUSE"
         const val ACTION_RESUME = "com.callcopilot.app.action.RESUME"
@@ -235,6 +270,19 @@ class CallCopilotService : Service() {
         @Volatile
         var isServiceRunning: Boolean = false
             private set
+
+        fun armService(context: Context, sessionToken: Long): Boolean {
+            val intent = Intent(context, CallCopilotService::class.java).apply {
+                action = ACTION_ARM
+                putExtra(EXTRA_SESSION_TOKEN, sessionToken)
+            }
+            return try {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         fun startService(context: Context, sessionToken: Long): Boolean {
             val intent = Intent(context, CallCopilotService::class.java).apply {
@@ -247,6 +295,43 @@ class CallCopilotService : Service() {
             } catch (_: Exception) {
                 false
             }
+        }
+
+        fun showCallStartPromptNotification(context: Context) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CALL_PROMPT_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CALL_PROMPT_CHANNEL_ID,
+                    "HR Call Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Prompts to start Call Copilot when an HR call connects and background mic start is restricted."
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val openIntent = PendingIntent.getActivity(
+                context,
+                99,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(MainActivity.EXTRA_PROMPT_START_LISTENING, true)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, CALL_PROMPT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("HR call active — Tap to start listening")
+                .setContentText("Android 14+ blocked background mic start. Tap here and turn on Speakerphone.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(openIntent)
+                .build()
+            runCatching { nm.notify(CALL_PROMPT_NOTIFICATION_ID, notification) }
+        }
+
+        fun cancelCallStartPromptNotification(context: Context) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            runCatching { nm.cancel(CALL_PROMPT_NOTIFICATION_ID) }
         }
 
         fun stopService(context: Context, sessionToken: Long) {

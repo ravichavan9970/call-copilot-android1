@@ -52,6 +52,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -97,6 +99,7 @@ import com.callcopilot.app.ui.theme.TextSecondary
 fun LiveScreen(
     state: CopilotUiState,
     onToggleListening: () -> Unit,
+    onToggleHrLiveCallMode: (Boolean) -> Unit,
     onConfirmConsentAndListen: () -> Unit,
     onToggleHud: () -> Unit,
     onAskNow: () -> Unit,
@@ -137,6 +140,18 @@ fun LiveScreen(
                 )
             }
 
+            item {
+                HrLiveCallQuickCard(
+                    enabled = state.settings.hrLiveCallMode,
+                    isArmed = state.isHrServiceArmed,
+                    isListening = state.isListening,
+                    missingPermissions = !state.hasMicPermission || !state.hasPhoneStatePermission ||
+                        !state.hasNotificationPermission || !state.hasOverlayPermission,
+                    onToggle = onToggleHrLiveCallMode,
+                    onOpenSettings = onOpenSettings
+                )
+            }
+
             if (state.settings.apiKey.isBlank()) {
                 item {
                     SetupKeyBanner(onOpenSettings = onOpenSettings)
@@ -156,7 +171,7 @@ fun LiveScreen(
                 }
             }
 
-            // Live status indicators (Call, Speakerphone, AEC/NS, Floating HUD toggle)
+            // Live status indicators (Call, Speakerphone, Audio/NS/OS, Floating HUD toggle)
             item {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -176,15 +191,19 @@ fun LiveScreen(
                         icon = Icons.AutoMirrored.Filled.VolumeUp
                     )
                     if (state.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) {
-                        val (aecLabel, aecTint) = when {
+                        val (audioLabel, audioTint) = when {
                             state.effectsStatus.micSilencedByOs -> "MIC MUTED BY OS" to CoralStop
-                            state.effectsStatus.aecActive -> "AEC ON (Hides Speaker)" to AmberWarn
-                            state.isListening -> "Caller Mode (No AEC)" to EmeraldOk
-                            else -> "Caller Mode Ready" to TealAccent
+                            state.effectsStatus.waitingForMic -> "Waiting for mic..." to AmberWarn
+                            state.isGenerating -> "Answering..." to TealAccent
+                            state.effectsStatus.aecActive -> "AEC ON (Check Speaker)" to AmberWarn
+                            state.isListening && state.effectsStatus.nsActive -> "Listening · NS ON" to EmeraldOk
+                            state.isListening -> "Listening to HR" to EmeraldOk
+                            state.isHrServiceArmed -> "HR Mode Armed" to TealAccent
+                            else -> "Speakerphone Ready" to TealAccent
                         }
                         StatusBadgePill(
-                            text = aecLabel,
-                            tint = aecTint,
+                            text = audioLabel,
+                            tint = audioTint,
                             icon = Icons.Filled.GraphicEq
                         )
                     }
@@ -425,7 +444,11 @@ fun LiveScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (state.isListening) "Stop Live Listening" else "Start Live Listening",
+                        text = when {
+                            state.isListening -> "Stop Live Listening"
+                            state.isHrServiceArmed -> "Listen Now (Armed)"
+                            else -> "Start Live Listening"
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
@@ -610,6 +633,96 @@ private fun SetupKeyBanner(onOpenSettings: () -> Unit) {
 }
 
 @Composable
+private fun HrLiveCallQuickCard(
+    enabled: Boolean,
+    isArmed: Boolean,
+    isListening: Boolean,
+    missingPermissions: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val statusColor = when {
+        isListening && enabled -> EmeraldOk
+        isArmed -> TealAccent
+        enabled -> AmberWarn
+        else -> BorderSubtle
+    }
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (enabled) TealContainer.copy(alpha = 0.45f) else SurfaceCard
+        ),
+        border = BorderStroke(1.dp, if (enabled) statusColor.copy(alpha = 0.65f) else BorderSubtle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+                    .clickable(onClick = onOpenSettings),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isListening && enabled -> EmeraldOk
+                                isArmed -> TealAccent
+                                enabled -> AmberWarn
+                                else -> TextMuted
+                            }
+                        )
+                )
+                Column {
+                    Text(
+                        text = when {
+                            isListening && enabled -> "HR Live Call Mode · Active"
+                            isArmed -> "HR Live Call Mode · Armed"
+                            enabled -> "HR Live Call Mode · Setup Needed"
+                            else -> "HR Live Call Mode · OFF"
+                        },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = when {
+                            isListening && enabled -> "Listening to HR & streaming to Floating HUD"
+                            isArmed -> "Auto-starts mic & HUD when an HR call connects"
+                            enabled && missingPermissions -> "Tap here to finish permission checklist"
+                            else -> "Auto-arm mic service & HUD for speakerphone HR calls"
+                        },
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color(0xFF042F2E),
+                    checkedTrackColor = TealAccent,
+                    uncheckedThumbColor = TextSecondary,
+                    uncheckedTrackColor = SurfaceElevated
+                )
+            )
+        }
+    }
+}
+
+@Composable
 private fun LiveCallTipCard(onDismiss: () -> Unit) {
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -632,7 +745,7 @@ private fun LiveCallTipCard(onDismiss: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Live Call Workflow: Enable the Floating HUD, switch on Speakerphone, and confirm consent. Listening stays active in the background via a visible microphone notification with hardware AEC & VAD—even when you open the Phone app. (For direct no-speakerphone audio, see VoIP/WebRTC info in Settings.)",
+                text = "HR Call Workflow: Finish the 4-permission checklist in Settings, toggle HR Live Call Mode ON before your call, then tap Speakerphone when the HR connects. Answers stream to the draggable Floating HUD automatically with NoiseSuppressor + VAD.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f)
             )

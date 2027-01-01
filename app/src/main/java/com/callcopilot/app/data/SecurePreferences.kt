@@ -34,16 +34,17 @@ class SecurePreferences(context: Context) {
             autoAnswer = prefs.getBoolean(KEY_AUTO_ANSWER, true),
             customRoleContext = prefs.getString(KEY_CUSTOM_ROLE, "") ?: "",
             tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false),
+            hrLiveCallMode = prefs.getBoolean(KEY_HR_LIVE_CALL_MODE, false),
             audioEngineMode = AudioCaptureEngineMode.fromId(
                 prefs.getString(KEY_AUDIO_ENGINE_MODE, AudioCaptureEngineMode.GEMINI_AUDIO_VAD.id)
             ),
+            enableNoiseSuppressor = prefs.getBoolean(KEY_ENABLE_NOISE_SUPPRESSOR, true),
             enableAecAndNs = prefs.getBoolean(KEY_ENABLE_SPEAKER_AEC, false),
             questionsOnly = prefs.getBoolean(KEY_QUESTIONS_ONLY, true),
             ignoreOwnVoice = prefs.getBoolean(KEY_IGNORE_OWN_VOICE, false),
             autoDetectCalls = prefs.getBoolean(KEY_AUTO_DETECT_CALLS, true),
             autoPauseOnCallEnd = prefs.getBoolean(KEY_AUTO_PAUSE_CALL_END, true),
-            floatingHudEnabled = prefs.getBoolean(KEY_FLOATING_HUD_ENABLED, false),
-            showVoipGuide = prefs.getBoolean(KEY_SHOW_VOIP_GUIDE, false)
+            floatingHudEnabled = prefs.getBoolean(KEY_FLOATING_HUD_ENABLED, true)
         )
     }
 
@@ -77,14 +78,15 @@ class SecurePreferences(context: Context) {
             .putBoolean(KEY_AUTO_ANSWER, settings.autoAnswer)
             .putString(KEY_CUSTOM_ROLE, settings.customRoleContext.trim())
             .putBoolean(KEY_TIP_DISMISSED, settings.tipDismissed)
+            .putBoolean(KEY_HR_LIVE_CALL_MODE, settings.hrLiveCallMode)
             .putString(KEY_AUDIO_ENGINE_MODE, settings.audioEngineMode.id)
+            .putBoolean(KEY_ENABLE_NOISE_SUPPRESSOR, settings.enableNoiseSuppressor)
             .putBoolean(KEY_ENABLE_SPEAKER_AEC, settings.enableAecAndNs)
             .putBoolean(KEY_QUESTIONS_ONLY, settings.questionsOnly)
             .putBoolean(KEY_IGNORE_OWN_VOICE, settings.ignoreOwnVoice)
             .putBoolean(KEY_AUTO_DETECT_CALLS, settings.autoDetectCalls)
             .putBoolean(KEY_AUTO_PAUSE_CALL_END, settings.autoPauseOnCallEnd)
             .putBoolean(KEY_FLOATING_HUD_ENABLED, settings.floatingHudEnabled)
-            .putBoolean(KEY_SHOW_VOIP_GUIDE, settings.showVoipGuide)
             .apply()
     }
 
@@ -94,6 +96,16 @@ class SecurePreferences(context: Context) {
 
     fun setTipDismissed(dismissed: Boolean) {
         prefs.edit().putBoolean(KEY_TIP_DISMISSED, dismissed).apply()
+    }
+
+    fun setHrLiveCallMode(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_HR_LIVE_CALL_MODE, enabled)
+            .apply()
+    }
+
+    fun setAutoDetectCalls(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DETECT_CALLS, enabled).apply()
     }
 
     fun setFloatingHudEnabled(enabled: Boolean) {
@@ -164,13 +176,14 @@ class SecurePreferences(context: Context) {
         private const val KEY_CUSTOM_ROLE = "custom_role_context"
         private const val KEY_TIP_DISMISSED = "tip_dismissed"
 
+        private const val KEY_HR_LIVE_CALL_MODE = "hr_live_call_mode"
         private const val KEY_AUDIO_ENGINE_MODE = "audio_engine_mode"
+        private const val KEY_ENABLE_NOISE_SUPPRESSOR = "enable_noise_suppressor"
         private const val KEY_ENABLE_SPEAKER_AEC = "enable_speaker_aec_v2"
         private const val KEY_QUESTIONS_ONLY = "questions_only"
         private const val KEY_IGNORE_OWN_VOICE = "ignore_own_voice"
         private const val KEY_AUTO_DETECT_CALLS = "auto_detect_calls"
         private const val KEY_AUTO_PAUSE_CALL_END = "auto_pause_call_end"
         private const val KEY_FLOATING_HUD_ENABLED = "floating_hud_enabled"
-        private const val KEY_SHOW_VOIP_GUIDE = "show_voip_guide"
     }
 }
