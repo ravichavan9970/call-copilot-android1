@@ -2,6 +2,7 @@ package com.callcopilot.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,10 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -64,12 +69,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.callcopilot.app.MainUiState
+import com.callcopilot.app.CopilotUiState
 import com.callcopilot.app.data.AnswerLanguage
 import com.callcopilot.app.data.AnswerMode
 import com.callcopilot.app.data.AppSettings
+import com.callcopilot.app.data.AudioCaptureEngineMode
 import com.callcopilot.app.data.GeminiModelPreset
 import com.callcopilot.app.data.SpeechLanguage
+import com.callcopilot.app.ui.theme.AmberWarn
 import com.callcopilot.app.ui.theme.BorderSubtle
 import com.callcopilot.app.ui.theme.CoralStop
 import com.callcopilot.app.ui.theme.EmeraldOk
@@ -85,9 +92,11 @@ import com.callcopilot.app.ui.theme.TextSecondary
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    state: MainUiState,
+    state: CopilotUiState,
     onSave: (AppSettings) -> Unit,
-    onTestConnection: (apiKey: String, modelId: String) -> Unit
+    onTestConnection: (apiKey: String, modelId: String) -> Unit,
+    onRequestPhonePermission: () -> Unit,
+    onOpenOverlaySettings: () -> Unit
 ) {
     val context = LocalContext.current
     val initial = state.settings
@@ -105,6 +114,15 @@ fun SettingsScreen(
     var autoAnswer by remember(initial.autoAnswer) { mutableStateOf(initial.autoAnswer) }
     var customRole by remember(initial.customRoleContext) { mutableStateOf(initial.customRoleContext) }
 
+    var audioEngineMode by remember(initial.audioEngineMode) { mutableStateOf(initial.audioEngineMode) }
+    var enableAecAndNs by remember(initial.enableAecAndNs) { mutableStateOf(initial.enableAecAndNs) }
+    var questionsOnly by remember(initial.questionsOnly) { mutableStateOf(initial.questionsOnly) }
+    var ignoreOwnVoice by remember(initial.ignoreOwnVoice) { mutableStateOf(initial.ignoreOwnVoice) }
+    var autoDetectCalls by remember(initial.autoDetectCalls) { mutableStateOf(initial.autoDetectCalls) }
+    var autoPauseOnCallEnd by remember(initial.autoPauseOnCallEnd) { mutableStateOf(initial.autoPauseOnCallEnd) }
+    var floatingHudEnabled by remember(initial.floatingHudEnabled) { mutableStateOf(initial.floatingHudEnabled) }
+    var showVoipGuide by remember(initial.showVoipGuide) { mutableStateOf(initial.showVoipGuide) }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -116,7 +134,7 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Settings", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "Configure your Gemini Flash API key, response style, and speech settings.",
+                    text = "Configure Gemini Flash, real-time call capture, AEC/VAD, Floating HUD, and call detection.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -142,14 +160,7 @@ fun SettingsScreen(
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = TealAccent,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedContainerColor = SurfaceElevated,
-                        unfocusedContainerColor = SurfaceElevated,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
+                    colors = textFieldColors()
                 )
 
                 Row(
@@ -169,7 +180,12 @@ fun SettingsScreen(
                     ) {
                         Text("Get free key", color = TealAccent, fontSize = 13.sp)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = TealAccent, modifier = Modifier.size(14.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = TealAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
 
                     OutlinedButton(
@@ -210,6 +226,138 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
+            }
+        }
+
+        // Real-Time Audio Engine & Noise Handling
+        item {
+            SettingsCard(title = "Real-Time Audio & Echo/VAD", icon = Icons.Filled.GraphicEq) {
+                AudioCaptureEngineMode.entries.forEach { engine ->
+                    val selected = audioEngineMode == engine
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { audioEngineMode = engine }
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = { audioEngineMode = engine },
+                            colors = RadioButtonDefaults.colors(selectedColor = TealAccent, unselectedColor = TextMuted)
+                        )
+                        Column {
+                            Text(engine.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(engine.description, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                SettingSwitchRow(
+                    title = "Hardware AEC + Noise Suppression",
+                    subtitle = "Uses VOICE_COMMUNICATION source with AcousticEchoCanceler & NoiseSuppressor.",
+                    checked = enableAecAndNs,
+                    onCheckedChange = { enableAecAndNs = it }
+                )
+
+                SettingSwitchRow(
+                    title = "Questions only (skip noise/small talk)",
+                    subtitle = "Gemini returns [SKIP] for silence, filler, or non-questions.",
+                    checked = questionsOnly,
+                    onCheckedChange = { questionsOnly = it }
+                )
+
+                SettingSwitchRow(
+                    title = "Ignore my own voice (echo guard)",
+                    subtitle = "Prioritizes incoming caller questions and skips brief acknowledgements.",
+                    checked = ignoreOwnVoice,
+                    onCheckedChange = { ignoreOwnVoice = it }
+                )
+
+                SettingSwitchRow(
+                    title = "Auto-answer after pause",
+                    subtitle = "Automatically triggers Gemini streaming when the speaker pauses.",
+                    checked = autoAnswer,
+                    onCheckedChange = { autoAnswer = it }
+                )
+
+                Column {
+                    Text(
+                        text = "VAD silence timeout: ${String.format("%.1f", silenceTimeoutMs / 1000.0)}s",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Slider(
+                        value = silenceTimeoutMs.toFloat(),
+                        onValueChange = { silenceTimeoutMs = it.toLong() },
+                        valueRange = 700f..2500f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = TealAccent,
+                            activeTrackColor = TealAccent,
+                            inactiveTrackColor = SurfaceElevated
+                        )
+                    )
+                }
+            }
+        }
+
+        // Live Call Detection & Floating Overlay HUD
+        item {
+            SettingsCard(title = "Call Detection & Floating HUD", icon = Icons.Filled.Call) {
+                SettingSwitchRow(
+                    title = "Auto-detect live phone calls",
+                    subtitle = "Uses TelephonyCallback / PhoneStateListener to prompt speakerphone + consent.",
+                    checked = autoDetectCalls,
+                    onCheckedChange = { autoDetectCalls = it }
+                )
+
+                if (!state.hasPhoneStatePermission) {
+                    OutlinedButton(
+                        onClick = onRequestPhonePermission,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.7f))
+                    ) {
+                        Text("Grant Phone State Permission", color = AmberWarn, fontSize = 12.sp)
+                    }
+                } else {
+                    Text("Phone state permission granted.", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
+                }
+
+                SettingSwitchRow(
+                    title = "Auto-pause when call ends",
+                    subtitle = "Keeps history/HUD summary while pausing the mic cleanly after hang-up.",
+                    checked = autoPauseOnCallEnd,
+                    onCheckedChange = { autoPauseOnCallEnd = it }
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.Layers, contentDescription = null, tint = TealAccent, modifier = Modifier.size(16.dp))
+                    Text("Floating Overlay HUD", style = MaterialTheme.typography.titleSmall)
+                }
+
+                SettingSwitchRow(
+                    title = "Show Floating HUD over Phone app",
+                    subtitle = "Draggable dark card showing live transcript, speakerphone status, and streaming answer.",
+                    checked = floatingHudEnabled,
+                    onCheckedChange = { floatingHudEnabled = it }
+                )
+
+                if (!state.hasOverlayPermission) {
+                    OutlinedButton(
+                        onClick = onOpenOverlaySettings,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.7f))
+                    ) {
+                        Text("Grant 'Display over other apps'", color = AmberWarn, fontSize = 12.sp)
+                    }
+                } else {
+                    Text("Overlay permission granted.", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
+                }
             }
         }
 
@@ -266,16 +414,15 @@ fun SettingsScreen(
                         singleLine = true,
                         placeholder = { Text("e.g. gemini-3.5-flash-lite", color = TextMuted) },
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = TealAccent,
-                            unfocusedBorderColor = BorderSubtle,
-                            focusedContainerColor = SurfaceElevated,
-                            unfocusedContainerColor = SurfaceElevated,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
-                        )
+                        colors = textFieldColors()
                     )
                 }
+
+                Text(
+                    text = "Tip: Gemini Live API WebSocket has strict free-tier limits (5 RPM / 20 RPD). Using SSE audio streaming with Flash-Lite gives far more free-tier calls at ~1–2s.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
             }
         }
 
@@ -305,9 +452,9 @@ fun SettingsScreen(
             }
         }
 
-        // Languages
+        // Languages & Role Context
         item {
-            SettingsCard(title = "Languages") {
+            SettingsCard(title = "Languages & Role Context") {
                 Text("Answer language", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnswerLanguage.entries.forEach { lang ->
@@ -322,7 +469,7 @@ fun SettingsScreen(
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Listening language (Speech-to-Text)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                Text("SpeechRecognizer language (fallback mode)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SpeechLanguage.entries.forEach { lang ->
                         FilterChip(
@@ -334,50 +481,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
-        }
-
-        // Listening behavior & Role context
-        item {
-            SettingsCard(title = "Listening & Role Context") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-answer after pause", style = MaterialTheme.typography.bodyMedium)
-                        Text("Automatically sends speech to Gemini when speaker pauses.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(
-                        checked = autoAnswer,
-                        onCheckedChange = { autoAnswer = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF042F2E),
-                            checkedTrackColor = TealAccent,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = SurfaceElevated
-                        )
-                    )
-                }
-
-                Column {
-                    Text(
-                        text = "Pause sensitivity: ${String.format("%.1f", silenceTimeoutMs / 1000.0)}s",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    Slider(
-                        value = silenceTimeoutMs.toFloat(),
-                        onValueChange = { silenceTimeoutMs = it.toLong() },
-                        valueRange = 800f..2500f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = TealAccent,
-                            activeTrackColor = TealAccent,
-                            inactiveTrackColor = SurfaceElevated
-                        )
-                    )
-                }
 
                 OutlinedTextField(
                     value = customRole,
@@ -387,18 +490,52 @@ fun SettingsScreen(
                     maxLines = 4,
                     label = { Text("Optional role / context") },
                     placeholder = {
-                        Text("e.g. Android Developer interview prep, or SaaS sales call", color = TextMuted, fontSize = 13.sp)
+                        Text("e.g. Java / Android Developer interview prep", color = TextMuted, fontSize = 13.sp)
                     },
                     shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = TealAccent,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedContainerColor = SurfaceElevated,
-                        unfocusedContainerColor = SurfaceElevated,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
+                    colors = textFieldColors()
                 )
+            }
+        }
+
+        // Optional VoIP / WebRTC direct audio routing blueprint
+        item {
+            SettingsCard(title = "In-App VoIP / WebRTC Routing (Guide)", icon = Icons.Filled.Router) {
+                SettingSwitchRow(
+                    title = "Show WebRTC architecture blueprint",
+                    subtitle = "How to capture both incoming & outgoing call audio directly without speakerphone.",
+                    checked = showVoipGuide,
+                    onCheckedChange = { showVoipGuide = it }
+                )
+                AnimatedVisibility(visible = showVoipGuide) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SurfaceElevated, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Why cellular calls need speakerphone:",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TealAccent
+                        )
+                        Text(
+                            text = "Android blocks third-party apps from reading VOICE_CALL / VOICE_DOWNLINK. To capture clean caller audio with zero speakerphone or echo, place calls inside the app over VoIP/WebRTC (e.g., LiveKit, Twilio Voice, or Agora).",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "• Remote Audio Track → caller voice ONLY (no echo or your own voice!)\n• Local Audio Track → your voice only\n• Backend SIP/PSTN bridge (optional) to dial regular phone numbers\n• Pipe remote PCM16 frames directly into VoiceActivityDetector → GeminiClient.streamAudioAnswer()",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary.copy(alpha = 0.9f)
+                        )
+                        Text(
+                            text = "Requires a signaling server / VoIP provider account, so cellular speakerphone + AEC/VAD remains active by default.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
+                }
             }
         }
 
@@ -414,7 +551,15 @@ fun SettingsScreen(
                             speechLanguage = speechLanguage,
                             silenceTimeoutMs = silenceTimeoutMs,
                             autoAnswer = autoAnswer,
-                            customRoleContext = customRole.trim()
+                            customRoleContext = customRole.trim(),
+                            audioEngineMode = audioEngineMode,
+                            enableAecAndNs = enableAecAndNs,
+                            questionsOnly = questionsOnly,
+                            ignoreOwnVoice = ignoreOwnVoice,
+                            autoDetectCalls = autoDetectCalls,
+                            autoPauseOnCallEnd = autoPauseOnCallEnd,
+                            floatingHudEnabled = floatingHudEnabled,
+                            showVoipGuide = showVoipGuide
                         )
                     )
                 },
@@ -444,12 +589,41 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Filled.Shield, contentDescription = null, tint = TealAccent, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Privacy & Android audio note: All uploaded resumes and your API key stay stored locally on this phone. Requests go directly to Google's Gemini API. Because Android blocks internal call audio capture, use speakerphone or external audio and follow applicable consent laws.",
+                        text = "Privacy & transparency: Call Copilot runs a visible foreground microphone notification and standard draggable HUD—no hidden recording or proctoring evasion. Uploaded resumes and your API key remain local on this device.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF042F2E),
+                checkedTrackColor = TealAccent,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceElevated
+            )
+        )
     }
 }
 
@@ -483,6 +657,16 @@ private fun SettingsCard(
         }
     }
 }
+
+@Composable
+private fun textFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = TealAccent,
+    unfocusedBorderColor = BorderSubtle,
+    focusedContainerColor = SurfaceElevated,
+    unfocusedContainerColor = SurfaceElevated,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary
+)
 
 @Composable
 private fun chipColors() = FilterChipDefaults.filterChipColors(

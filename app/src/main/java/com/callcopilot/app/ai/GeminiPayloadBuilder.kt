@@ -25,14 +25,14 @@ object GeminiPayloadBuilder {
         }
     }
 
-    fun maxOutputTokensFor(mode: AnswerMode, thinkingLevel: String?): Int {
+    fun maxOutputTokensFor(mode: AnswerMode, thinkingLevel: String?, includeTranscriptHeader: Boolean = false): Int {
         val base = when (mode) {
             AnswerMode.BULLETS -> 320
             AnswerMode.PARAGRAPH -> 260
             AnswerMode.DETAILED -> 700
         }
-        // Account for thinking tokens sharing maxOutputTokens on models that use LOW thinking.
-        return if (thinkingLevel == "LOW") base + 400 else base
+        val extra = (if (thinkingLevel == "LOW") 400 else 0) + (if (includeTranscriptHeader) 120 else 0)
+        return base + extra
     }
 
     fun buildSystemPrompt(
@@ -54,6 +54,37 @@ object GeminiPayloadBuilder {
                 appendLine("User context / role: ${customRoleContext.trim()}")
             }
             appendLine("Formatting rule:")
+            appendLine(mode.instruction)
+            appendLine("Language rule: ${language.instruction}")
+        }.trim()
+    }
+
+    fun buildAudioSystemPrompt(
+        mode: AnswerMode,
+        language: AnswerLanguage,
+        customRoleContext: String,
+        hasDocuments: Boolean,
+        questionsOnly: Boolean,
+        ignoreOwnVoice: Boolean
+    ): String {
+        return buildString {
+            appendLine("You are Call Copilot, a real-time live call assistant listening to a short audio clip from a phone/speakerphone call.")
+            if (hasDocuments) {
+                appendLine("Ground your answer directly in the provided UPLOADED DOCUMENTS (resume, notes, or reference files). Use exact skills, projects, tools, metrics, dates, and facts from the documents whenever relevant.")
+                appendLine("Never invent employers, degrees, or numbers that contradict the documents.")
+            }
+            if (customRoleContext.isNotBlank()) {
+                appendLine("User context / role: ${customRoleContext.trim()}")
+            }
+            if (questionsOnly) {
+                appendLine("Noise & small-talk filter: If the clip is silence, background noise, coughs, filler ('okay', 'yeah', 'hello', 'hmm'), or clearly NOT a question or prompt asking for an answer/explanation, respond with ONLY: [SKIP]")
+            }
+            if (ignoreOwnVoice) {
+                appendLine("Echo / self-voice filter: Focus on incoming interviewer/caller questions or requests. If the clip sounds like the user briefly acknowledging ('sure', 'right', 'let me check', 'thank you') or stating a finished answer rather than asking a question, respond with ONLY: [SKIP]")
+            }
+            appendLine("Otherwise, respond STRICTLY in this exact two-part format (no extra preamble):")
+            appendLine("TRANSCRIPT: <concise verbatim transcript of what was asked>")
+            appendLine("ANSWER:")
             appendLine(mode.instruction)
             appendLine("Language rule: ${language.instruction}")
         }.trim()
@@ -83,6 +114,28 @@ object GeminiPayloadBuilder {
         }.trim()
     }
 
+    fun buildAudioUserContextText(
+        documentContext: String,
+        recentHistory: List<Pair<String, String>> = emptyList()
+    ): String {
+        return buildString {
+            if (documentContext.isNotBlank()) {
+                appendLine("UPLOADED DOCUMENTS:")
+                appendLine(documentContext)
+                appendLine()
+            }
+            if (recentHistory.isNotEmpty()) {
+                appendLine("RECENT CONTEXT (for follow-up questions):")
+                recentHistory.takeLast(2).forEach { (q, a) ->
+                    appendLine("Q: ${q.take(200)}")
+                    appendLine("A: ${a.take(220)}")
+                }
+                appendLine()
+            }
+            append("Listen to the attached audio clip and respond using the exact required format.")
+        }.trim()
+    }
+
     fun buildRequestJson(
         modelId: String,
         question: String,
@@ -103,7 +156,7 @@ object GeminiPayloadBuilder {
         val userText = buildUserPrompt(question, documentContext, recentHistory)
 
         val generationConfig = JSONObject().apply {
-            put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel))
+            put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel, includeTranscriptHeader = false))
             if (thinkingLevel != null) {
                 put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
             }
@@ -112,10 +165,7 @@ object GeminiPayloadBuilder {
         val payload = JSONObject().apply {
             put(
                 "system_instruction",
-                JSONObject().put(
-                    "parts",
-                    JSONArray().put(JSONObject().put("text", systemText))
-                )
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
             )
             put(
                 "contents",
@@ -123,6 +173,66 @@ object GeminiPayloadBuilder {
                     JSONObject().apply {
                         put("role", "user")
                         put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                    }
+                )
+            )
+            put("generationConfig", generationConfig)
+        }
+        return payload.toString()
+    }
+
+    fun buildAudioRequestJson(
+        modelId: String,
+        wavBase64: String,
+        documentContext: String,
+        mode: AnswerMode,
+        language: AnswerLanguage,
+        customRoleContext: String,
+        questionsOnly: Boolean,
+        ignoreOwnVoice: Boolean,
+        recentHistory: List<Pair<String, String>> = emptyList(),
+        includeThinkingConfig: Boolean = true
+    ): String {
+        val thinkingLevel = if (includeThinkingConfig) chooseThinkingLevel(modelId) else null
+        val systemText = buildAudioSystemPrompt(
+            mode = mode,
+            language = language,
+            customRoleContext = customRoleContext,
+            hasDocuments = documentContext.isNotBlank(),
+            questionsOnly = questionsOnly,
+            ignoreOwnVoice = ignoreOwnVoice
+        )
+        val userText = buildAudioUserContextText(documentContext, recentHistory)
+
+        val generationConfig = JSONObject().apply {
+            put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel, includeTranscriptHeader = true))
+            if (thinkingLevel != null) {
+                put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
+            }
+        }
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", userText))
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "audio/wav")
+                        .put("data", wavBase64)
+                )
+            )
+
+        val payload = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", parts)
                     }
                 )
             )

@@ -15,11 +15,20 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 data class StreamResult(
     val fullText: String,
+    val firstTokenMs: Long?,
+    val totalMs: Long
+)
+
+data class AudioStreamResult(
+    val skipped: Boolean,
+    val transcript: String,
+    val answer: String,
     val firstTokenMs: Long?,
     val totalMs: Long
 )
@@ -37,7 +46,7 @@ class GeminiClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .build()
@@ -64,15 +73,19 @@ class GeminiClient {
         val cleanModel = GeminiPayloadBuilder.sanitizeModelId(modelId)
         val startedAt = System.nanoTime()
 
-        val firstAttempt = executeStream(
+        val firstAttempt = executeRawStream(
             apiKey = cleanKey,
             modelId = cleanModel,
-            question = question,
-            documentContext = documentContext,
-            mode = mode,
-            language = language,
-            customRoleContext = customRoleContext,
-            recentHistory = recentHistory,
+            bodyJson = GeminiPayloadBuilder.buildRequestJson(
+                modelId = cleanModel,
+                question = question,
+                documentContext = documentContext,
+                mode = mode,
+                language = language,
+                customRoleContext = customRoleContext,
+                recentHistory = recentHistory,
+                includeThinkingConfig = true
+            ),
             includeThinkingConfig = true,
             startedAtNanos = startedAt,
             onDelta = onDelta
@@ -80,46 +93,111 @@ class GeminiClient {
 
         if (firstAttempt != null) return@withContext firstAttempt
 
-        // Fallback once without thinkingConfig if a custom model rejects thinkingLevel.
-        executeStream(
+        executeRawStream(
             apiKey = cleanKey,
             modelId = cleanModel,
-            question = question,
-            documentContext = documentContext,
-            mode = mode,
-            language = language,
-            customRoleContext = customRoleContext,
-            recentHistory = recentHistory,
+            bodyJson = GeminiPayloadBuilder.buildRequestJson(
+                modelId = cleanModel,
+                question = question,
+                documentContext = documentContext,
+                mode = mode,
+                language = language,
+                customRoleContext = customRoleContext,
+                recentHistory = recentHistory,
+                includeThinkingConfig = false
+            ),
             includeThinkingConfig = false,
             startedAtNanos = startedAt,
             onDelta = onDelta
         ) ?: throw IOException("Gemini returned an unsupported request error for $cleanModel.")
     }
 
-    private suspend fun executeStream(
+    suspend fun streamAudioAnswer(
         apiKey: String,
         modelId: String,
-        question: String,
+        wavBytes: ByteArray,
         documentContext: String,
         mode: AnswerMode,
         language: AnswerLanguage,
         customRoleContext: String,
+        questionsOnly: Boolean,
+        ignoreOwnVoice: Boolean,
         recentHistory: List<Pair<String, String>>,
+        onSegmentUpdate: (ParsedAudioStream, firstTokenMs: Long) -> Unit
+    ): AudioStreamResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw IllegalStateException("Please add your Gemini API key in Settings first.")
+        }
+        val cleanModel = GeminiPayloadBuilder.sanitizeModelId(modelId)
+        val wavBase64 = Base64.getEncoder().encodeToString(wavBytes)
+        val startedAt = System.nanoTime()
+
+        val handleRawDelta: (String, Long) -> Unit = { accumulated, firstMs ->
+            val parsed = StreamSegmentParser.parse(accumulated)
+            if (!parsed.bufferingPrefix) {
+                onSegmentUpdate(parsed, firstMs)
+            }
+        }
+
+        val firstAttempt = executeRawStream(
+            apiKey = cleanKey,
+            modelId = cleanModel,
+            bodyJson = GeminiPayloadBuilder.buildAudioRequestJson(
+                modelId = cleanModel,
+                wavBase64 = wavBase64,
+                documentContext = documentContext,
+                mode = mode,
+                language = language,
+                customRoleContext = customRoleContext,
+                questionsOnly = questionsOnly,
+                ignoreOwnVoice = ignoreOwnVoice,
+                recentHistory = recentHistory,
+                includeThinkingConfig = true
+            ),
+            includeThinkingConfig = true,
+            startedAtNanos = startedAt,
+            onDelta = handleRawDelta
+        )
+
+        val result = firstAttempt ?: executeRawStream(
+            apiKey = cleanKey,
+            modelId = cleanModel,
+            bodyJson = GeminiPayloadBuilder.buildAudioRequestJson(
+                modelId = cleanModel,
+                wavBase64 = wavBase64,
+                documentContext = documentContext,
+                mode = mode,
+                language = language,
+                customRoleContext = customRoleContext,
+                questionsOnly = questionsOnly,
+                ignoreOwnVoice = ignoreOwnVoice,
+                recentHistory = recentHistory,
+                includeThinkingConfig = false
+            ),
+            includeThinkingConfig = false,
+            startedAtNanos = startedAt,
+            onDelta = handleRawDelta
+        ) ?: throw IOException("Gemini returned an unsupported audio request error for $cleanModel.")
+
+        val parsedFinal = StreamSegmentParser.parse(result.fullText)
+        AudioStreamResult(
+            skipped = parsedFinal.skipped,
+            transcript = parsedFinal.transcript,
+            answer = parsedFinal.answer.trim(),
+            firstTokenMs = result.firstTokenMs,
+            totalMs = result.totalMs
+        )
+    }
+
+    private suspend fun executeRawStream(
+        apiKey: String,
+        modelId: String,
+        bodyJson: String,
         includeThinkingConfig: Boolean,
         startedAtNanos: Long,
         onDelta: (accumulatedText: String, firstTokenMs: Long) -> Unit
     ): StreamResult? {
-        val bodyJson = GeminiPayloadBuilder.buildRequestJson(
-            modelId = modelId,
-            question = question,
-            documentContext = documentContext,
-            mode = mode,
-            language = language,
-            customRoleContext = customRoleContext,
-            recentHistory = recentHistory,
-            includeThinkingConfig = includeThinkingConfig
-        )
-
         val url = "$BASE_URL/v1beta/models/$modelId:streamGenerateContent?alt=sse"
         val request = Request.Builder()
             .url(url)

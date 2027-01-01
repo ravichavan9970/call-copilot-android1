@@ -30,10 +30,20 @@ class SecurePreferences(context: Context) {
             speechLanguage = SpeechLanguage.fromTag(
                 prefs.getString(KEY_SPEECH_LANGUAGE, SpeechLanguage.ENGLISH_INDIA.tag)
             ),
-            silenceTimeoutMs = prefs.getLong(KEY_SILENCE_TIMEOUT_MS, 1100L).coerceIn(800L, 2500L),
+            silenceTimeoutMs = prefs.getLong(KEY_SILENCE_TIMEOUT_MS, 1000L).coerceIn(700L, 2500L),
             autoAnswer = prefs.getBoolean(KEY_AUTO_ANSWER, true),
             customRoleContext = prefs.getString(KEY_CUSTOM_ROLE, "") ?: "",
-            tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false)
+            tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false),
+            audioEngineMode = AudioCaptureEngineMode.fromId(
+                prefs.getString(KEY_AUDIO_ENGINE_MODE, AudioCaptureEngineMode.GEMINI_AUDIO_VAD.id)
+            ),
+            enableAecAndNs = prefs.getBoolean(KEY_ENABLE_AEC_NS, true),
+            questionsOnly = prefs.getBoolean(KEY_QUESTIONS_ONLY, true),
+            ignoreOwnVoice = prefs.getBoolean(KEY_IGNORE_OWN_VOICE, false),
+            autoDetectCalls = prefs.getBoolean(KEY_AUTO_DETECT_CALLS, true),
+            autoPauseOnCallEnd = prefs.getBoolean(KEY_AUTO_PAUSE_CALL_END, true),
+            floatingHudEnabled = prefs.getBoolean(KEY_FLOATING_HUD_ENABLED, false),
+            showVoipGuide = prefs.getBoolean(KEY_SHOW_VOIP_GUIDE, false)
         )
     }
 
@@ -56,14 +66,25 @@ class SecurePreferences(context: Context) {
     fun saveSettings(settings: AppSettings) {
         saveApiKey(settings.apiKey)
         prefs.edit()
-            .putString(KEY_MODEL_ID, settings.modelId.trim().ifBlank { GeminiModelPreset.FLASH_35_LITE.modelId })
+            .putString(
+                KEY_MODEL_ID,
+                settings.modelId.trim().ifBlank { GeminiModelPreset.FLASH_35_LITE.modelId }
+            )
             .putString(KEY_ANSWER_MODE, settings.answerMode.id)
             .putString(KEY_ANSWER_LANGUAGE, settings.answerLanguage.id)
             .putString(KEY_SPEECH_LANGUAGE, settings.speechLanguage.tag)
-            .putLong(KEY_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs.coerceIn(800L, 2500L))
+            .putLong(KEY_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs.coerceIn(700L, 2500L))
             .putBoolean(KEY_AUTO_ANSWER, settings.autoAnswer)
             .putString(KEY_CUSTOM_ROLE, settings.customRoleContext.trim())
             .putBoolean(KEY_TIP_DISMISSED, settings.tipDismissed)
+            .putString(KEY_AUDIO_ENGINE_MODE, settings.audioEngineMode.id)
+            .putBoolean(KEY_ENABLE_AEC_NS, settings.enableAecAndNs)
+            .putBoolean(KEY_QUESTIONS_ONLY, settings.questionsOnly)
+            .putBoolean(KEY_IGNORE_OWN_VOICE, settings.ignoreOwnVoice)
+            .putBoolean(KEY_AUTO_DETECT_CALLS, settings.autoDetectCalls)
+            .putBoolean(KEY_AUTO_PAUSE_CALL_END, settings.autoPauseOnCallEnd)
+            .putBoolean(KEY_FLOATING_HUD_ENABLED, settings.floatingHudEnabled)
+            .putBoolean(KEY_SHOW_VOIP_GUIDE, settings.showVoipGuide)
             .apply()
     }
 
@@ -73,6 +94,18 @@ class SecurePreferences(context: Context) {
 
     fun setTipDismissed(dismissed: Boolean) {
         prefs.edit().putBoolean(KEY_TIP_DISMISSED, dismissed).apply()
+    }
+
+    fun setFloatingHudEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FLOATING_HUD_ENABLED, enabled).apply()
+    }
+
+    fun setIgnoreOwnVoice(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_IGNORE_OWN_VOICE, enabled).apply()
+    }
+
+    fun setQuestionsOnly(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUESTIONS_ONLY, enabled).apply()
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -130,5 +163,14 @@ class SecurePreferences(context: Context) {
         private const val KEY_AUTO_ANSWER = "auto_answer"
         private const val KEY_CUSTOM_ROLE = "custom_role_context"
         private const val KEY_TIP_DISMISSED = "tip_dismissed"
+
+        private const val KEY_AUDIO_ENGINE_MODE = "audio_engine_mode"
+        private const val KEY_ENABLE_AEC_NS = "enable_aec_ns"
+        private const val KEY_QUESTIONS_ONLY = "questions_only"
+        private const val KEY_IGNORE_OWN_VOICE = "ignore_own_voice"
+        private const val KEY_AUTO_DETECT_CALLS = "auto_detect_calls"
+        private const val KEY_AUTO_PAUSE_CALL_END = "auto_pause_call_end"
+        private const val KEY_FLOATING_HUD_ENABLED = "floating_hud_enabled"
+        private const val KEY_SHOW_VOIP_GUIDE = "show_voip_guide"
     }
 }

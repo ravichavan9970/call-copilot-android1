@@ -51,7 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.callcopilot.app.MainUiState
+import com.callcopilot.app.CopilotUiState
 import com.callcopilot.app.data.DocumentItem
 import com.callcopilot.app.ui.theme.BorderSubtle
 import com.callcopilot.app.ui.theme.CoralStop
@@ -67,7 +67,7 @@ import com.callcopilot.app.ui.theme.TextSecondary
 
 @Composable
 fun DocsScreen(
-    state: MainUiState,
+    state: CopilotUiState,
     onPickDocument: () -> Unit,
     onToggleActive: (String, Boolean) -> Unit,
     onPreview: (DocumentItem) -> Unit,

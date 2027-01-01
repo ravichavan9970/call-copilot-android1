@@ -67,6 +67,34 @@ enum class SpeechLanguage(val tag: String, val label: String) {
     }
 }
 
+enum class AudioCaptureEngineMode(
+    val id: String,
+    val label: String,
+    val description: String
+) {
+    GEMINI_AUDIO_VAD(
+        id = "gemini_audio_vad",
+        label = "AudioRecord + VAD → Gemini Audio",
+        description = "Recommended for live calls: no beep, hardware AEC/NS, single-hop transcript + answer"
+    ),
+    ANDROID_SPEECH_RECOGNIZER(
+        id = "android_stt",
+        label = "Android SpeechRecognizer → Text",
+        description = "Zero audio bytes sent to Gemini; live partial text (may beep on some phones)"
+    );
+
+    companion object {
+        fun fromId(id: String?): AudioCaptureEngineMode =
+            entries.firstOrNull { it.id == id } ?: GEMINI_AUDIO_VAD
+    }
+}
+
+enum class CallStatus {
+    IDLE,
+    RINGING,
+    ACTIVE
+}
+
 enum class GeminiModelPreset(
     val modelId: String,
     val label: String,
@@ -76,13 +104,13 @@ enum class GeminiModelPreset(
     FLASH_35_LITE(
         modelId = "gemini-3.5-flash-lite",
         label = "Gemini 3.5 Flash-Lite",
-        description = "Fastest · Free tier (Recommended)",
+        description = "Fastest on text · Free tier (Recommended default)",
         supportsMinimalThinking = true
     ),
     FLASH_31_LITE(
         modelId = "gemini-3.1-flash-lite",
         label = "Gemini 3.1 Flash-Lite",
-        description = "Ultra-light · Free tier",
+        description = "Very fast on Audio VAD clips · Free tier",
         supportsMinimalThinking = true
     ),
     FLASH_38(
@@ -127,8 +155,17 @@ data class AppSettings(
     val answerMode: AnswerMode = AnswerMode.BULLETS,
     val answerLanguage: AnswerLanguage = AnswerLanguage.MATCH_SPEAKER,
     val speechLanguage: SpeechLanguage = SpeechLanguage.ENGLISH_INDIA,
-    val silenceTimeoutMs: Long = 1100L,
+    val silenceTimeoutMs: Long = 1000L,
     val autoAnswer: Boolean = true,
     val customRoleContext: String = "",
-    val tipDismissed: Boolean = false
+    val tipDismissed: Boolean = false,
+    // v1.1 Real-time live call settings
+    val audioEngineMode: AudioCaptureEngineMode = AudioCaptureEngineMode.GEMINI_AUDIO_VAD,
+    val enableAecAndNs: Boolean = true,
+    val questionsOnly: Boolean = true,
+    val ignoreOwnVoice: Boolean = false,
+    val autoDetectCalls: Boolean = true,
+    val autoPauseOnCallEnd: Boolean = true,
+    val floatingHudEnabled: Boolean = false,
+    val showVoipGuide: Boolean = false
 )

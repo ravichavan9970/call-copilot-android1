@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,14 +27,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -65,8 +71,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.callcopilot.app.MainUiState
+import com.callcopilot.app.CopilotUiState
 import com.callcopilot.app.data.AnswerMode
+import com.callcopilot.app.data.AudioCaptureEngineMode
+import com.callcopilot.app.data.CallStatus
 import com.callcopilot.app.data.QaEntry
 import com.callcopilot.app.ui.components.VoiceLevelBars
 import com.callcopilot.app.ui.components.formatAnswerText
@@ -84,12 +92,18 @@ import com.callcopilot.app.ui.theme.TextMuted
 import com.callcopilot.app.ui.theme.TextPrimary
 import com.callcopilot.app.ui.theme.TextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveScreen(
-    state: MainUiState,
+    state: CopilotUiState,
     onToggleListening: () -> Unit,
+    onConfirmConsentAndListen: () -> Unit,
+    onToggleHud: () -> Unit,
+    onAskNow: () -> Unit,
     onAskQuestion: (String, AnswerMode?) -> Unit,
     onSelectMode: (AnswerMode) -> Unit,
+    onToggleQuestionsOnly: (Boolean) -> Unit,
+    onToggleIgnoreOwnVoice: (Boolean) -> Unit,
     onClearAnswer: () -> Unit,
     onClearHistory: () -> Unit,
     onDismissTip: () -> Unit,
@@ -118,6 +132,7 @@ fun LiveScreen(
                     activeDocCount = activeDocs.size,
                     activeDocName = activeDocs.firstOrNull()?.name,
                     modelId = state.settings.modelId,
+                    engineMode = state.settings.audioEngineMode,
                     onOpenDocs = onOpenDocs
                 )
             }
@@ -128,7 +143,83 @@ fun LiveScreen(
                 }
             } else if (!state.settings.tipDismissed) {
                 item {
-                    SpeakerphoneTipCard(onDismiss = onDismissTip)
+                    LiveCallTipCard(onDismiss = onDismissTip)
+                }
+            }
+
+            if (state.needsCallConsentPrompt && !state.isListening) {
+                item {
+                    CallConsentBanner(
+                        isSpeakerphoneOn = state.isSpeakerphoneOn,
+                        onConsentAndListen = onConfirmConsentAndListen
+                    )
+                }
+            }
+
+            // Live status indicators (Call, Speakerphone, AEC/NS, Floating HUD toggle)
+            item {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (state.callStatus != CallStatus.IDLE) {
+                        StatusBadgePill(
+                            text = if (state.callStatus == CallStatus.ACTIVE) "Call Active" else "Ringing",
+                            tint = EmeraldOk,
+                            icon = Icons.Filled.Call
+                        )
+                    }
+                    StatusBadgePill(
+                        text = if (state.isSpeakerphoneOn) "Speakerphone ON" else "Speakerphone OFF",
+                        tint = if (state.isSpeakerphoneOn) EmeraldOk else AmberWarn,
+                        icon = Icons.Filled.VolumeUp
+                    )
+                    if (state.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) {
+                        val aecLabel = when {
+                            state.effectsStatus.aecActive && state.effectsStatus.nsActive -> "AEC + NS ON"
+                            state.effectsStatus.aecActive -> "AEC ON"
+                            state.isListening -> "Mic Active"
+                            else -> "AEC Ready"
+                        }
+                        StatusBadgePill(
+                            text = aecLabel,
+                            tint = if (state.effectsStatus.aecActive) TealAccent else TextSecondary,
+                            icon = Icons.Filled.GraphicEq
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (state.isHudVisible) TealContainer else SurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.isHudVisible) TealAccent else BorderSubtle
+                        ),
+                        modifier = Modifier.clickable(onClick = onToggleHud)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Layers,
+                                contentDescription = null,
+                                tint = if (state.isHudVisible) TealAccent else TextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = when {
+                                    state.isHudVisible -> "HUD ON"
+                                    state.hasOverlayPermission -> "Show HUD"
+                                    else -> "Enable HUD"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.isHudVisible) TealAccent else TextSecondary
+                            )
+                        }
+                    }
                 }
             }
 
@@ -137,6 +228,31 @@ fun LiveScreen(
                     selectedMode = state.settings.answerMode,
                     onSelectMode = onSelectMode
                 )
+            }
+
+            // Quick echo / noise filter toggles
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = state.settings.questionsOnly,
+                        onClick = { onToggleQuestionsOnly(!state.settings.questionsOnly) },
+                        label = { Text("Questions only", fontSize = 12.sp) },
+                        colors = compactChipColors(),
+                        border = compactChipBorder(state.settings.questionsOnly),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = state.settings.ignoreOwnVoice,
+                        onClick = { onToggleIgnoreOwnVoice(!state.settings.ignoreOwnVoice) },
+                        label = { Text("Ignore my voice", fontSize = 12.sp) },
+                        colors = compactChipColors(),
+                        border = compactChipBorder(state.settings.ignoreOwnVoice),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             if (!state.errorMessage.isNullOrBlank()) {
@@ -148,15 +264,13 @@ fun LiveScreen(
             item {
                 TranscriptCard(
                     isListening = state.isListening,
+                    isSpeakingDetected = state.isSpeakingDetected,
                     micLevel = state.micLevel,
                     status = state.listenerStatus,
                     partialText = state.partialTranscript,
                     lastQuestion = state.lastQuestion,
-                    autoAnswer = state.settings.autoAnswer,
-                    onManualAsk = {
-                        val candidate = state.partialTranscript.ifBlank { state.lastQuestion }
-                        if (candidate.isNotBlank()) onAskQuestion(candidate, null)
-                    }
+                    showAskNow = state.isListening || state.partialTranscript.isNotBlank() || (!state.settings.autoAnswer && state.lastQuestion.isNotBlank()),
+                    onManualAsk = onAskNow
                 )
             }
 
@@ -202,7 +316,10 @@ fun LiveScreen(
                     }
                 }
 
-                items(state.history.drop(if (state.streamingAnswer.isNotBlank() && !state.isGenerating) 1 else 0), key = { it.id }) { entry ->
+                items(
+                    state.history.drop(if (state.streamingAnswer.isNotBlank() && !state.isGenerating) 1 else 0),
+                    key = { it.id }
+                ) { entry ->
                     HistoryCard(
                         entry = entry,
                         onCopy = {
@@ -298,7 +415,7 @@ fun LiveScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (state.isListening) "Stop Listening" else "Start Listening",
+                        text = if (state.isListening) "Stop Live Listening" else "Start Live Listening",
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
@@ -313,6 +430,7 @@ private fun LiveHeader(
     activeDocCount: Int,
     activeDocName: String?,
     modelId: String,
+    engineMode: AudioCaptureEngineMode,
     onOpenDocs: () -> Unit
 ) {
     Row(
@@ -326,7 +444,7 @@ private fun LiveHeader(
                 style = MaterialTheme.typography.headlineSmall
             )
             Text(
-                text = modelId,
+                text = "$modelId · ${if (engineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) "Audio VAD" else "STT"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
                 maxLines = 1,
@@ -361,6 +479,80 @@ private fun LiveHeader(
                     color = if (activeDocCount > 0) TealAccent else TextSecondary,
                     maxLines = 1
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusBadgePill(
+    text: String,
+    tint: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = tint.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            Text(text = text, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = tint)
+        }
+    }
+}
+
+@Composable
+private fun CallConsentBanner(
+    isSpeakerphoneOn: Boolean,
+    onConsentAndListen: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = AmberWarn.copy(alpha = 0.16f)),
+        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.Call, contentDescription = null, tint = AmberWarn, modifier = Modifier.size(18.dp))
+                Text(
+                    text = if (isSpeakerphoneOn) {
+                        "Live call detected (Speakerphone ON)"
+                    } else {
+                        "Live call detected — Turn on Speakerphone"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = TextPrimary
+                )
+            }
+            Text(
+                text = "Confirm that participants consent to live transcription before starting the microphone service.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            Button(
+                onClick = onConsentAndListen,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TealAccent,
+                    contentColor = Color(0xFF042F2E)
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text("Consent & Start Listening", fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
         }
     }
@@ -408,7 +600,7 @@ private fun SetupKeyBanner(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun SpeakerphoneTipCard(onDismiss: () -> Unit) {
+private fun LiveCallTipCard(onDismiss: () -> Unit) {
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
@@ -430,7 +622,7 @@ private fun SpeakerphoneTipCard(onDismiss: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Tip: Android blocks direct internal call audio. Use speakerphone or a second device near your mic, and get consent before listening to someone else's call.",
+                text = "Live Call Workflow: Enable the Floating HUD, switch on Speakerphone, and confirm consent. Listening stays active in the background via a visible microphone notification with hardware AEC & VAD—even when you open the Phone app. (For direct no-speakerphone audio, see VoIP/WebRTC info in Settings.)",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f)
             )
@@ -462,23 +654,29 @@ private fun ModeChipRow(
                         fontSize = 13.sp
                     )
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = SurfaceCard,
-                    labelColor = TextSecondary,
-                    selectedContainerColor = TealContainer,
-                    selectedLabelColor = TealAccent
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = selected,
-                    borderColor = BorderSubtle,
-                    selectedBorderColor = TealAccent
-                ),
+                colors = compactChipColors(),
+                border = compactChipBorder(selected),
                 modifier = Modifier.weight(1f)
             )
         }
     }
 }
+
+@Composable
+private fun compactChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = SurfaceCard,
+    labelColor = TextSecondary,
+    selectedContainerColor = TealContainer,
+    selectedLabelColor = TealAccent
+)
+
+@Composable
+private fun compactChipBorder(selected: Boolean) = FilterChipDefaults.filterChipBorder(
+    enabled = true,
+    selected = selected,
+    borderColor = BorderSubtle,
+    selectedBorderColor = TealAccent
+)
 
 @Composable
 private fun ErrorBanner(message: String) {
@@ -499,17 +697,25 @@ private fun ErrorBanner(message: String) {
 @Composable
 private fun TranscriptCard(
     isListening: Boolean,
+    isSpeakingDetected: Boolean,
     micLevel: Float,
     status: String,
     partialText: String,
     lastQuestion: String,
-    autoAnswer: Boolean,
+    showAskNow: Boolean,
     onManualAsk: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        border = BorderStroke(1.dp, if (isListening) TealAccent.copy(alpha = 0.6f) else BorderSubtle)
+        border = BorderStroke(
+            1.dp,
+            when {
+                isSpeakingDetected -> EmeraldOk
+                isListening -> TealAccent.copy(alpha = 0.6f)
+                else -> BorderSubtle
+            }
+        )
     ) {
         Column(
             modifier = Modifier
@@ -557,21 +763,21 @@ private fun TranscriptCard(
             } else {
                 Text(
                     text = if (isListening) {
-                        "Speak a question or play call audio on speaker..."
+                        "Listening continuously in background with VAD — speak or put the call on speaker..."
                     } else {
-                        "Tap Start Listening below, or type a question to test instant answers."
+                        "Tap Start Live Listening below (stays active in Phone/Dialer app), or type a question."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextMuted
                 )
             }
 
-            if (!autoAnswer && (partialText.isNotBlank() || lastQuestion.isNotBlank())) {
+            if (showAskNow) {
                 TextButton(
                     onClick = onManualAsk,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text("Get Answer Now", color = TealAccent, fontWeight = FontWeight.SemiBold)
+                    Text("Answer Now (Flush Speech)", color = TealAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 }
             }
         }
@@ -659,13 +865,13 @@ private fun InstantAnswerCard(
                 )
             } else if (isGenerating) {
                 Text(
-                    text = "Thinking with Gemini Flash...",
+                    text = "Streaming with Gemini Flash...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
             } else {
                 Text(
-                    text = "Your real-time answer will stream here in ~1–2 seconds, grounded in any active resume or document you uploaded.",
+                    text = "Your real-time answer streams here and in the Floating HUD in ~1–2 seconds, grounded in any active resume or document.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextMuted
                 )

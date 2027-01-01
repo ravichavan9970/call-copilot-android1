@@ -1,0 +1,798 @@
+package com.callcopilot.app
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import com.callcopilot.app.ai.ConnectionTestResult
+import com.callcopilot.app.ai.GeminiClient
+import com.callcopilot.app.call.CallStateMonitor
+import com.callcopilot.app.data.AnswerMode
+import com.callcopilot.app.data.AppSettings
+import com.callcopilot.app.data.AudioCaptureEngineMode
+import com.callcopilot.app.data.CallStatus
+import com.callcopilot.app.data.DocumentItem
+import com.callcopilot.app.data.DocumentRepository
+import com.callcopilot.app.data.DocumentRetriever
+import com.callcopilot.app.data.QaEntry
+import com.callcopilot.app.data.SecurePreferences
+import com.callcopilot.app.overlay.FloatingHudController
+import com.callcopilot.app.service.CallCopilotService
+import com.callcopilot.app.speech.AudioEffectsStatus
+import com.callcopilot.app.speech.AudioRecordEngine
+import com.callcopilot.app.speech.ContinuousSpeechListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+
+data class CopilotUiState(
+    val settings: AppSettings = AppSettings(),
+    val documents: List<DocumentItem> = emptyList(),
+    val isSessionActive: Boolean = false,
+    val isListening: Boolean = false,
+    val isSpeakingDetected: Boolean = false,
+    val micLevel: Float = 0f,
+    val listenerStatus: String = "Ready",
+    val effectsStatus: AudioEffectsStatus = AudioEffectsStatus(),
+    val callStatus: CallStatus = CallStatus.IDLE,
+    val isSpeakerphoneOn: Boolean = false,
+    val hasPhoneStatePermission: Boolean = false,
+    val hasOverlayPermission: Boolean = false,
+    val isHudVisible: Boolean = false,
+    val needsCallConsentPrompt: Boolean = false,
+    val partialTranscript: String = "",
+    val lastQuestion: String = "",
+    val streamingAnswer: String = "",
+    val isGenerating: Boolean = false,
+    val currentFirstTokenMs: Long? = null,
+    val currentTotalMs: Long? = null,
+    val currentDocsUsed: List<String> = emptyList(),
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val history: List<QaEntry> = emptyList(),
+    val isUploadingDoc: Boolean = false,
+    val isTestingKey: Boolean = false,
+    val connectionTestResult: ConnectionTestResult? = null,
+    val previewDocTitle: String? = null,
+    val previewDocText: String? = null
+)
+
+/**
+ * App-scoped runtime coordinator shared by MainActivity, CallCopilotService,
+ * CallStateMonitor, and FloatingHudController so live state survives switching apps.
+ */
+class CopilotEngine(private val application: Application) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val prefs = SecurePreferences(application)
+    private val docRepo = DocumentRepository(application)
+    private val geminiClient = GeminiClient()
+
+    private val _uiState = MutableStateFlow(
+        CopilotUiState(settings = prefs.loadSettings())
+    )
+    val uiState: StateFlow<CopilotUiState> = _uiState.asStateFlow()
+
+    private var answerJob: Job? = null
+    private var speakerPollJob: Job? = null
+    private var previousCallStatus: CallStatus = CallStatus.IDLE
+
+    private val callStateMonitor = CallStateMonitor(application) { newStatus ->
+        handleCallStatusChanged(newStatus)
+    }
+
+    private val hudController = FloatingHudController(
+        context = application,
+        onTogglePause = {
+            if (_uiState.value.isListening) pauseListening() else resumeOrOpenApp()
+        },
+        onCycleMode = {
+            val modes = AnswerMode.entries
+            val next = modes[(modes.indexOf(_uiState.value.settings.answerMode) + 1) % modes.size]
+            selectAnswerMode(next)
+        },
+        onConfirmConsentAndStart = {
+            confirmCallConsentAndListenFromHud()
+        },
+        onOpenApp = {
+            openMainActivity()
+        },
+        onClose = {
+            hideFloatingHud()
+        }
+    )
+
+    private val audioRecordEngine = AudioRecordEngine(
+        scope = scope,
+        onUtteranceReady = { wavBytes, durationMs ->
+            handleVadUtterance(wavBytes, durationMs)
+        },
+        onRmsLevel = { level ->
+            _uiState.update { it.copy(micLevel = level) }
+        },
+        onSpeechActive = { speaking ->
+            _uiState.update { it.copy(isSpeakingDetected = speaking) }
+        },
+        onEffectsStatus = { effects ->
+            _uiState.update { it.copy(effectsStatus = effects) }
+        },
+        onStatusChanged = { status ->
+            _uiState.update { it.copy(listenerStatus = status) }
+        },
+        onError = { err ->
+            _uiState.update {
+                it.copy(
+                    isListening = false,
+                    micLevel = 0f,
+                    listenerStatus = "Stopped",
+                    errorMessage = err
+                )
+            }
+        }
+    )
+
+    private val speechListener = ContinuousSpeechListener(
+        context = application,
+        onPartialText = { partial ->
+            _uiState.update { it.copy(partialTranscript = partial) }
+        },
+        onFinalText = { finalText ->
+            handleRecognizedTextUtterance(finalText)
+        },
+        onRmsChanged = { rms ->
+            _uiState.update { it.copy(micLevel = rms) }
+        },
+        onStatusChanged = { status ->
+            _uiState.update { it.copy(listenerStatus = status) }
+        },
+        onFatalError = { error ->
+            _uiState.update {
+                it.copy(
+                    isListening = false,
+                    micLevel = 0f,
+                    listenerStatus = "Stopped",
+                    errorMessage = error
+                )
+            }
+        }
+    )
+
+    init {
+        refreshDocuments()
+        refreshPermissionsAndAudioState()
+        if (_uiState.value.settings.autoDetectCalls) {
+            callStateMonitor.start()
+        }
+        startSpeakerphoneMonitor()
+
+        scope.launch {
+            _uiState.collect { state ->
+                if (hudController.isShowing()) {
+                    hudController.update(state)
+                }
+            }
+        }
+    }
+
+    fun refreshPermissionsAndAudioState() {
+        val hasPhone = callStateMonitor.hasPhoneStatePermission()
+        val hasOverlay = hudController.canDrawOverlays()
+        val speakerOn = callStateMonitor.isSpeakerphoneOn()
+        _uiState.update {
+            it.copy(
+                hasPhoneStatePermission = hasPhone,
+                hasOverlayPermission = hasOverlay,
+                isSpeakerphoneOn = speakerOn,
+                isHudVisible = hudController.isShowing()
+            )
+        }
+        if (hasPhone && _uiState.value.settings.autoDetectCalls) {
+            callStateMonitor.start()
+        }
+    }
+
+    private fun startSpeakerphoneMonitor() {
+        speakerPollJob?.cancel()
+        speakerPollJob = scope.launch {
+            while (isActive) {
+                val state = _uiState.value
+                if (state.isSessionActive || state.callStatus != CallStatus.IDLE || hudController.isShowing()) {
+                    val spk = callStateMonitor.isSpeakerphoneOn()
+                    if (spk != state.isSpeakerphoneOn) {
+                        _uiState.update { it.copy(isSpeakerphoneOn = spk) }
+                    }
+                }
+                delay(1500L)
+            }
+        }
+    }
+
+    private fun handleCallStatusChanged(newStatus: CallStatus) {
+        val prev = previousCallStatus
+        previousCallStatus = newStatus
+        val speakerOn = callStateMonitor.isSpeakerphoneOn()
+        val state = _uiState.value
+
+        when (newStatus) {
+            CallStatus.RINGING -> {
+                _uiState.update {
+                    it.copy(
+                        callStatus = CallStatus.RINGING,
+                        isSpeakerphoneOn = speakerOn,
+                        listenerStatus = "Incoming call ringing..."
+                    )
+                }
+            }
+
+            CallStatus.ACTIVE -> {
+                val shouldPromptConsent = !state.isListening
+                _uiState.update {
+                    it.copy(
+                        callStatus = CallStatus.ACTIVE,
+                        isSpeakerphoneOn = speakerOn,
+                        needsCallConsentPrompt = shouldPromptConsent,
+                        listenerStatus = if (it.isListening) {
+                            "Live call active — listening"
+                        } else {
+                            "Call detected — turn on speakerphone & confirm consent"
+                        }
+                    )
+                }
+                if (state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
+                    hudController.show(_uiState.value)
+                    _uiState.update { it.copy(isHudVisible = true) }
+                }
+            }
+
+            CallStatus.IDLE -> {
+                val wasInCall = prev == CallStatus.ACTIVE || prev == CallStatus.RINGING
+                _uiState.update {
+                    it.copy(
+                        callStatus = CallStatus.IDLE,
+                        isSpeakerphoneOn = speakerOn,
+                        needsCallConsentPrompt = false
+                    )
+                }
+                if (wasInCall && state.settings.autoPauseOnCallEnd && state.isListening) {
+                    pauseListening("Call ended — Listening paused")
+                }
+            }
+        }
+    }
+
+    fun startListeningFromForeground() {
+        val state = _uiState.value
+        _uiState.update {
+            it.copy(
+                isSessionActive = true,
+                needsCallConsentPrompt = false,
+                errorMessage = null,
+                listenerStatus = "Starting microphone service..."
+            )
+        }
+        CallCopilotService.startService(application)
+        if (state.settings.floatingHudEnabled && hudController.canDrawOverlays()) {
+            hudController.show(_uiState.value)
+            _uiState.update { it.copy(isHudVisible = true) }
+        }
+    }
+
+    internal fun startCaptureInternal() {
+        val state = _uiState.value
+        if (state.isListening) return
+        _uiState.update {
+            it.copy(
+                isSessionActive = true,
+                isListening = true,
+                needsCallConsentPrompt = false,
+                errorMessage = null,
+                partialTranscript = ""
+            )
+        }
+        when (state.settings.audioEngineMode) {
+            AudioCaptureEngineMode.GEMINI_AUDIO_VAD -> {
+                speechListener.stop()
+                audioRecordEngine.start(
+                    enableAecAndNs = state.settings.enableAecAndNs,
+                    silenceTimeoutMs = state.settings.silenceTimeoutMs
+                )
+            }
+            AudioCaptureEngineMode.ANDROID_SPEECH_RECOGNIZER -> {
+                audioRecordEngine.stop()
+                speechListener.start(
+                    languageTag = state.settings.speechLanguage.tag,
+                    silenceTimeoutMs = state.settings.silenceTimeoutMs
+                )
+            }
+        }
+    }
+
+    fun pauseListening(statusText: String = "Paused") {
+        audioRecordEngine.stop()
+        speechListener.stop()
+        _uiState.update {
+            it.copy(
+                isListening = false,
+                isSpeakingDetected = false,
+                micLevel = 0f,
+                partialTranscript = "",
+                listenerStatus = statusText
+            )
+        }
+    }
+
+    fun resumeListening() {
+        if (!_uiState.value.isSessionActive) {
+            openMainActivity()
+            return
+        }
+        startCaptureInternal()
+    }
+
+    private fun resumeOrOpenApp() {
+        if (_uiState.value.isSessionActive) {
+            startCaptureInternal()
+        } else {
+            openMainActivity()
+        }
+    }
+
+    private fun confirmCallConsentAndListenFromHud() {
+        _uiState.update { it.copy(needsCallConsentPrompt = false) }
+        if (_uiState.value.isSessionActive) {
+            startCaptureInternal()
+        } else {
+            // Android 14+ requires starting a new microphone foreground service from the foreground UI.
+            openMainActivity(autoPromptStart = true)
+        }
+    }
+
+    fun stopSession() {
+        answerJob?.cancel()
+        geminiClient.cancelActiveStream()
+        audioRecordEngine.stop()
+        speechListener.stop()
+        hudController.hide()
+        CallCopilotService.stopService(application)
+        _uiState.update {
+            it.copy(
+                isSessionActive = false,
+                isListening = false,
+                isSpeakingDetected = false,
+                isGenerating = false,
+                isHudVisible = false,
+                micLevel = 0f,
+                partialTranscript = "",
+                needsCallConsentPrompt = false,
+                listenerStatus = "Ready"
+            )
+        }
+    }
+
+    fun askNowMidUtterance() {
+        if (_uiState.value.settings.audioEngineMode == AudioCaptureEngineMode.GEMINI_AUDIO_VAD) {
+            audioRecordEngine.flushNow()
+        } else {
+            val text = _uiState.value.partialTranscript.ifBlank { _uiState.value.lastQuestion }
+            if (text.isNotBlank()) askQuestion(text)
+        }
+    }
+
+    fun toggleFloatingHud() {
+        if (!hudController.canDrawOverlays()) {
+            _uiState.update {
+                it.copy(
+                    hasOverlayPermission = false,
+                    infoMessage = "Grant 'Display over other apps' permission in Settings to show the Floating HUD."
+                )
+            }
+            return
+        }
+        if (hudController.isShowing()) {
+            hideFloatingHud()
+        } else {
+            val updated = _uiState.value.settings.copy(floatingHudEnabled = true)
+            prefs.setFloatingHudEnabled(true)
+            hudController.show(_uiState.value.copy(settings = updated))
+            _uiState.update { it.copy(settings = updated, isHudVisible = true, hasOverlayPermission = true) }
+        }
+    }
+
+    fun hideFloatingHud() {
+        hudController.hide()
+        prefs.setFloatingHudEnabled(false)
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(floatingHudEnabled = false),
+                isHudVisible = false
+            )
+        }
+    }
+
+    fun setIgnoreOwnVoiceQuick(enabled: Boolean) {
+        prefs.setIgnoreOwnVoice(enabled)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(ignoreOwnVoice = enabled))
+        }
+    }
+
+    fun setQuestionsOnlyQuick(enabled: Boolean) {
+        prefs.setQuestionsOnly(enabled)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(questionsOnly = enabled))
+        }
+    }
+
+    private fun handleVadUtterance(wavBytes: ByteArray, durationMs: Long) {
+        val state = _uiState.value
+        if (!state.settings.autoAnswer) {
+            _uiState.update { it.copy(listenerStatus = "Captured ${durationMs / 1000.0}s clip (auto-answer off)") }
+            return
+        }
+        if (state.settings.apiKey.isBlank()) {
+            _uiState.update {
+                it.copy(errorMessage = "Add your free Gemini API key in Settings to generate instant answers.")
+            }
+            return
+        }
+
+        answerJob?.cancel()
+        geminiClient.cancelActiveStream()
+
+        answerJob = scope.launch {
+            _uiState.update {
+                it.copy(
+                    partialTranscript = "Transcribing & thinking...",
+                    isGenerating = true,
+                    currentFirstTokenMs = null,
+                    currentTotalMs = null,
+                    errorMessage = null
+                )
+            }
+            try {
+                val activeDocs = docRepo.getActiveDocumentsContent()
+                val docContext = DocumentRetriever.buildContext(activeDocs, "")
+                val docNames = activeDocs.map { it.name }
+                val recentPairs = _uiState.value.history.take(2).reversed().map { it.question to it.answer }
+
+                _uiState.update { it.copy(currentDocsUsed = docNames) }
+
+                val result = geminiClient.streamAudioAnswer(
+                    apiKey = state.settings.apiKey,
+                    modelId = state.settings.modelId,
+                    wavBytes = wavBytes,
+                    documentContext = docContext,
+                    mode = state.settings.answerMode,
+                    language = state.settings.answerLanguage,
+                    customRoleContext = state.settings.customRoleContext,
+                    questionsOnly = state.settings.questionsOnly,
+                    ignoreOwnVoice = state.settings.ignoreOwnVoice,
+                    recentHistory = recentPairs,
+                    onSegmentUpdate = { parsed, firstMs ->
+                        if (parsed.skipped) {
+                            _uiState.update {
+                                it.copy(
+                                    partialTranscript = "",
+                                    listenerStatus = "Listening (ignored noise/non-question)"
+                                )
+                            }
+                        } else {
+                            _uiState.update { current ->
+                                current.copy(
+                                    partialTranscript = if (parsed.answer.isBlank()) parsed.transcript else "",
+                                    lastQuestion = parsed.transcript.ifBlank { current.lastQuestion },
+                                    streamingAnswer = if (parsed.answer.isNotBlank()) parsed.answer else current.streamingAnswer,
+                                    currentFirstTokenMs = firstMs
+                                )
+                            }
+                        }
+                    }
+                )
+
+                if (result.skipped || result.answer.isBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            partialTranscript = "",
+                            listenerStatus = "Listening (skipped noise/small talk)"
+                        )
+                    }
+                    return@launch
+                }
+
+                val questionText = result.transcript.ifBlank { "Live audio question (${durationMs / 1000.0}s)" }
+                val entry = QaEntry(
+                    id = UUID.randomUUID().toString(),
+                    question = questionText,
+                    answer = result.answer,
+                    mode = state.settings.answerMode,
+                    modelUsed = state.settings.modelId,
+                    firstTokenMs = result.firstTokenMs,
+                    totalMs = result.totalMs,
+                    docNamesUsed = docNames
+                )
+
+                _uiState.update { current ->
+                    current.copy(
+                        partialTranscript = "",
+                        lastQuestion = questionText,
+                        streamingAnswer = result.answer,
+                        isGenerating = false,
+                        currentFirstTokenMs = result.firstTokenMs,
+                        currentTotalMs = result.totalMs,
+                        history = (listOf(entry) + current.history).take(30)
+                    )
+                }
+            } catch (_: CancellationException) {
+                // Superseded by a newer live utterance.
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        partialTranscript = "",
+                        errorMessage = e.message ?: "Audio streaming failed."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleRecognizedTextUtterance(text: String) {
+        val trimmed = text.trim()
+        _uiState.update { it.copy(partialTranscript = "", lastQuestion = trimmed) }
+        if (!_uiState.value.settings.autoAnswer) return
+        val wordCount = trimmed.split(Regex("\\s+")).count { it.isNotBlank() }
+        if (trimmed.length < 8 && wordCount < 2) return
+        askQuestion(trimmed)
+    }
+
+    fun askQuestion(rawQuestion: String, overrideMode: AnswerMode? = null) {
+        val question = rawQuestion.trim()
+        if (question.isEmpty()) return
+
+        val state = _uiState.value
+        val mode = overrideMode ?: state.settings.answerMode
+        if (state.settings.apiKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    lastQuestion = question,
+                    errorMessage = "Add your free Gemini API key in Settings to generate instant answers."
+                )
+            }
+            return
+        }
+
+        answerJob?.cancel()
+        geminiClient.cancelActiveStream()
+
+        answerJob = scope.launch {
+            _uiState.update {
+                it.copy(
+                    lastQuestion = question,
+                    streamingAnswer = "",
+                    isGenerating = true,
+                    currentFirstTokenMs = null,
+                    currentTotalMs = null,
+                    errorMessage = null
+                )
+            }
+            try {
+                val activeDocs = docRepo.getActiveDocumentsContent()
+                val docContext = DocumentRetriever.buildContext(activeDocs, question)
+                val docNames = activeDocs.map { it.name }
+                val recentPairs = _uiState.value.history.take(2).reversed().map { it.question to it.answer }
+
+                _uiState.update { it.copy(currentDocsUsed = docNames) }
+
+                val result = geminiClient.streamAnswer(
+                    apiKey = state.settings.apiKey,
+                    modelId = state.settings.modelId,
+                    question = question,
+                    documentContext = docContext,
+                    mode = mode,
+                    language = state.settings.answerLanguage,
+                    customRoleContext = state.settings.customRoleContext,
+                    recentHistory = recentPairs,
+                    onDelta = { accumulated, firstMs ->
+                        _uiState.update {
+                            it.copy(
+                                streamingAnswer = accumulated,
+                                currentFirstTokenMs = firstMs
+                            )
+                        }
+                    }
+                )
+
+                val entry = QaEntry(
+                    id = UUID.randomUUID().toString(),
+                    question = question,
+                    answer = result.fullText,
+                    mode = mode,
+                    modelUsed = state.settings.modelId,
+                    firstTokenMs = result.firstTokenMs,
+                    totalMs = result.totalMs,
+                    docNamesUsed = docNames
+                )
+
+                _uiState.update { current ->
+                    current.copy(
+                        streamingAnswer = result.fullText,
+                        isGenerating = false,
+                        currentFirstTokenMs = result.firstTokenMs,
+                        currentTotalMs = result.totalMs,
+                        history = (listOf(entry) + current.history).take(30)
+                    )
+                }
+            } catch (_: CancellationException) {
+                // Superseded by a newer live question.
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        errorMessage = e.message ?: "Failed to get answer from Gemini."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectAnswerMode(mode: AnswerMode) {
+        prefs.setAnswerMode(mode)
+        _uiState.update { it.copy(settings = it.settings.copy(answerMode = mode)) }
+    }
+
+    fun dismissTipBanner() {
+        prefs.setTipDismissed(true)
+        _uiState.update { it.copy(settings = it.settings.copy(tipDismissed = true)) }
+    }
+
+    fun saveSettings(updated: AppSettings) {
+        val old = _uiState.value.settings
+        prefs.saveSettings(updated)
+        audioRecordEngine.updateSilenceTimeout(updated.silenceTimeoutMs)
+        speechListener.updateConfig(updated.speechLanguage.tag, updated.silenceTimeoutMs)
+
+        if (updated.autoDetectCalls) {
+            callStateMonitor.start()
+        } else {
+            callStateMonitor.stop()
+        }
+
+        if (updated.floatingHudEnabled && hudController.canDrawOverlays()) {
+            hudController.show(_uiState.value.copy(settings = updated))
+        } else if (!updated.floatingHudEnabled && hudController.isShowing()) {
+            hudController.hide()
+        }
+
+        _uiState.update {
+            it.copy(
+                settings = updated,
+                isHudVisible = hudController.isShowing(),
+                hasOverlayPermission = hudController.canDrawOverlays(),
+                infoMessage = "Settings saved on this device.",
+                errorMessage = null
+            )
+        }
+
+        // If the user switched audio engine or AEC while actively listening, seamlessly restart capture.
+        if (_uiState.value.isListening &&
+            (old.audioEngineMode != updated.audioEngineMode || old.enableAecAndNs != updated.enableAecAndNs)
+        ) {
+            pauseListening("Switching audio engine...")
+            startCaptureInternal()
+        }
+    }
+
+    fun testGeminiConnection(apiKey: String, modelId: String) {
+        scope.launch {
+            _uiState.update { it.copy(isTestingKey = true, connectionTestResult = null) }
+            val result = geminiClient.testConnection(apiKey, modelId)
+            _uiState.update { it.copy(isTestingKey = false, connectionTestResult = result) }
+        }
+    }
+
+    fun refreshDocuments() {
+        scope.launch {
+            val docs = docRepo.listDocuments()
+            _uiState.update { it.copy(documents = docs) }
+        }
+    }
+
+    fun uploadDocument(uri: Uri) {
+        scope.launch {
+            _uiState.update { it.copy(isUploadingDoc = true, errorMessage = null, infoMessage = null) }
+            try {
+                val added = docRepo.addDocumentFromUri(uri)
+                val docs = docRepo.listDocuments()
+                _uiState.update {
+                    it.copy(
+                        documents = docs,
+                        isUploadingDoc = false,
+                        infoMessage = "Added \"${added.name}\" (${added.wordCount} words)."
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isUploadingDoc = false,
+                        errorMessage = e.message ?: "Could not read that document."
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleDocument(docId: String, active: Boolean) {
+        scope.launch {
+            val docs = docRepo.toggleActive(docId, active)
+            _uiState.update { it.copy(documents = docs) }
+        }
+    }
+
+    fun deleteDocument(docId: String) {
+        scope.launch {
+            val docs = docRepo.deleteDocument(docId)
+            _uiState.update { it.copy(documents = docs, infoMessage = "Document removed.") }
+        }
+    }
+
+    fun openDocumentPreview(doc: DocumentItem) {
+        scope.launch {
+            val text = docRepo.readDocumentText(doc.id)
+            _uiState.update {
+                it.copy(
+                    previewDocTitle = doc.name,
+                    previewDocText = text.ifBlank { doc.preview }
+                )
+            }
+        }
+    }
+
+    fun closeDocumentPreview() {
+        _uiState.update { it.copy(previewDocTitle = null, previewDocText = null) }
+    }
+
+    fun clearAnswer() {
+        answerJob?.cancel()
+        geminiClient.cancelActiveStream()
+        _uiState.update {
+            it.copy(
+                lastQuestion = "",
+                partialTranscript = "",
+                streamingAnswer = "",
+                isGenerating = false,
+                currentFirstTokenMs = null,
+                currentTotalMs = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun reportError(message: String) {
+        _uiState.update { it.copy(errorMessage = message) }
+    }
+
+    fun clearMessages() {
+        _uiState.update { it.copy(errorMessage = null, infoMessage = null) }
+    }
+
+    fun clearHistory() {
+        _uiState.update { it.copy(history = emptyList()) }
+    }
+
+    private fun openMainActivity(autoPromptStart: Boolean = false) {
+        val intent = Intent(application, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (autoPromptStart) putExtra(MainActivity.EXTRA_PROMPT_START_LISTENING, true)
+        }
+        runCatching { application.startActivity(intent) }
+    }
+}

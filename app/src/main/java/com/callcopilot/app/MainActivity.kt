@@ -1,8 +1,12 @@
 package com.callcopilot.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -35,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,6 +69,8 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        handleIntent(intent)
+
         setContent {
             CallCopilotTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,15 +94,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        viewModel.onAppBackgrounded()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshPermissions()
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_PROMPT_START_LISTENING, false) == true) {
+            intent.removeExtra(EXTRA_PROMPT_START_LISTENING)
+            val hasMic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                viewModel.startListening()
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_PROMPT_START_LISTENING = "com.callcopilot.app.extra.PROMPT_START_LISTENING"
     }
 }
 
 @Composable
 private fun CallCopilotRoot(
-    state: MainUiState,
+    state: CopilotUiState,
     viewModel: MainViewModel
 ) {
     val context = LocalContext.current
@@ -105,14 +132,30 @@ private fun CallCopilotRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by remember { mutableStateOf(AppTab.LIVE) }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+    val startPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        viewModel.refreshPermissions()
+        if (micGranted) {
             viewModel.startListening()
         } else {
             scope.launch {
                 snackbarHostState.showSnackbar("Microphone permission is needed for live listening.")
+            }
+        }
+    }
+
+    val phonePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissions()
+        scope.launch {
+            if (it) {
+                snackbarHostState.showSnackbar("Call auto-detect enabled.")
+            } else {
+                snackbarHostState.showSnackbar("Phone state permission denied; you can still start listening manually.")
             }
         }
     }
@@ -122,6 +165,36 @@ private fun CallCopilotRoot(
     ) { uri ->
         if (uri != null) {
             viewModel.uploadDocument(uri)
+        }
+    }
+
+    val openOverlaySettings: () -> Unit = {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            context.startActivity(intent)
+        }
+    }
+
+    val requestStartWithPermissions: () -> Unit = {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (needed.isEmpty()) {
+            viewModel.startListening()
+        } else {
+            startPermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -174,21 +247,24 @@ private fun CallCopilotRoot(
                     state = state,
                     onToggleListening = {
                         if (state.isListening) {
-                            viewModel.stopListening()
+                            viewModel.stopSession()
                         } else {
-                            val hasMic = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (hasMic) {
-                                viewModel.startListening()
-                            } else {
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
+                            requestStartWithPermissions()
                         }
                     },
+                    onConfirmConsentAndListen = requestStartWithPermissions,
+                    onToggleHud = {
+                        if (!state.hasOverlayPermission) {
+                            openOverlaySettings()
+                        } else {
+                            viewModel.toggleFloatingHud()
+                        }
+                    },
+                    onAskNow = viewModel::askNow,
                     onAskQuestion = { q, mode -> viewModel.askQuestion(q, mode) },
                     onSelectMode = viewModel::selectAnswerMode,
+                    onToggleQuestionsOnly = viewModel::setQuestionsOnlyQuick,
+                    onToggleIgnoreOwnVoice = viewModel::setIgnoreOwnVoiceQuick,
                     onClearAnswer = viewModel::clearAnswer,
                     onClearHistory = viewModel::clearHistory,
                     onDismissTip = viewModel::dismissTipBanner,
@@ -222,7 +298,11 @@ private fun CallCopilotRoot(
                 AppTab.SETTINGS -> SettingsScreen(
                     state = state,
                     onSave = viewModel::saveSettings,
-                    onTestConnection = viewModel::testGeminiConnection
+                    onTestConnection = viewModel::testGeminiConnection,
+                    onRequestPhonePermission = {
+                        phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                    },
+                    onOpenOverlaySettings = openOverlaySettings
                 )
             }
         }

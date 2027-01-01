@@ -1,0 +1,466 @@
+package com.callcopilot.app.overlay
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.callcopilot.app.CopilotUiState
+import com.callcopilot.app.data.CallStatus
+import com.callcopilot.app.ui.components.formatLatency
+import kotlin.math.abs
+
+/**
+ * Compact, transparent, user-controlled floating HUD overlay drawn via SYSTEM_ALERT_WINDOW
+ * so live transcripts and streaming answers stay visible over the Phone/Dialer app.
+ */
+class FloatingHudController(
+    private val context: Context,
+    private val onTogglePause: () -> Unit,
+    private val onCycleMode: () -> Unit,
+    private val onConfirmConsentAndStart: () -> Unit,
+    private val onOpenApp: () -> Unit,
+    private val onClose: () -> Unit
+) {
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var rootView: LinearLayout? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var minimized = false
+
+    private var statusDot: View? = null
+    private var statusText: TextView? = null
+    private var spkBadge: TextView? = null
+    private var modeChip: TextView? = null
+    private var pauseBtn: TextView? = null
+    private var minBtn: TextView? = null
+    private var bodyContainer: LinearLayout? = null
+    private var consentBanner: LinearLayout? = null
+    private var consentText: TextView? = null
+    private var transcriptText: TextView? = null
+    private var answerText: TextView? = null
+    private var latencyText: TextView? = null
+
+    fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
+
+    fun isShowing(): Boolean = rootView != null
+
+    fun show(state: CopilotUiState) {
+        mainHandler.post {
+            if (!canDrawOverlays()) return@post
+            if (rootView == null) {
+                createAndAttach()
+            }
+            render(state)
+        }
+    }
+
+    fun update(state: CopilotUiState) {
+        mainHandler.post {
+            if (rootView == null) return@post
+            render(state)
+        }
+    }
+
+    fun hide() {
+        mainHandler.post {
+            val view = rootView ?: return@post
+            runCatching { windowManager.removeView(view) }
+            rootView = null
+            params = null
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createAndAttach() {
+        val density = context.resources.displayMetrics.density
+        val screenWidth = context.resources.displayMetrics.widthPixels
+        val hudWidth = (screenWidth * 0.90f).toInt().coerceAtMost((340 * density).toInt())
+
+        val lp = WindowManager.LayoutParams(
+            hudWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = (76 * density).toInt()
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00B1220"))
+                cornerRadius = 16 * density
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#2DD4BF"))
+            }
+            val pad = (10 * density).toInt()
+            setPadding(pad, (8 * density).toInt(), pad, pad)
+        }
+
+        // Draggable header bar
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (6 * density).toInt())
+        }
+
+        val dot = View(context).apply {
+            val size = (8 * density).toInt()
+            layoutParams = LinearLayout.LayoutParams(size, size).apply { rightMargin = (6 * density).toInt() }
+            background = roundedBg("#64748B", 4 * density)
+        }
+        statusDot = dot
+
+        val status = TextView(context).apply {
+            text = "Call Copilot"
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { onOpenApp() }
+        }
+        statusText = status
+
+        val spk = TextView(context).apply {
+            text = "SPK"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding((6 * density).toInt(), (2 * density).toInt(), (6 * density).toInt(), (2 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = (5 * density).toInt() }
+        }
+        spkBadge = spk
+
+        val modeBtn = TextView(context).apply {
+            text = "Bullets"
+            setTextColor(Color.parseColor("#2DD4BF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg("#123B41", 8 * density)
+            setPadding((7 * density).toInt(), (3 * density).toInt(), (7 * density).toInt(), (3 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = (5 * density).toInt() }
+            setOnClickListener { onCycleMode() }
+        }
+        modeChip = modeBtn
+
+        val pause = makeActionPill("⏸", "#1B2740", "#F1F5F9", density) { onTogglePause() }
+        pauseBtn = pause
+
+        val min = makeActionPill("–", "#1B2740", "#94A3B8", density) {
+            minimized = !minimized
+            bodyContainer?.visibility = if (minimized) View.GONE else View.VISIBLE
+            minBtn?.text = if (minimized) "+" else "–"
+        }
+        minBtn = min
+
+        val close = makeActionPill("✕", "#3B1822", "#FB7185", density) { onClose() }
+
+        header.addView(dot)
+        header.addView(status)
+        header.addView(spk)
+        header.addView(modeBtn)
+        header.addView(pause)
+        header.addView(min)
+        header.addView(close)
+
+        // Enable dragging the HUD via header bar
+        var initialX = 0
+        var initialY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+        val touchSlop = (6 * density)
+        header.setOnTouchListener { _, event ->
+            val currentParams = params ?: return@setOnTouchListener false
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = currentParams.x
+                    initialY = currentParams.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) moved = true
+                    if (moved) {
+                        currentParams.x = initialX + dx.toInt()
+                        currentParams.y = (initialY + dy.toInt()).coerceAtLeast(0)
+                        runCatching { windowManager.updateViewLayout(container, currentParams) }
+                    }
+                    true
+                }
+                else -> moved
+            }
+        }
+
+        // Collapsible content body
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        bodyContainer = body
+
+        val consentBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#2B2110", 10 * density)
+            val cp = (8 * density).toInt()
+            setPadding(cp, cp, cp, cp)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (6 * density).toInt() }
+            visibility = View.GONE
+        }
+        val consentMsg = TextView(context).apply {
+            text = "Call detected — Turn on Speakerphone & confirm consent to listen."
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        }
+        consentText = consentMsg
+        val consentAction = Button(context).apply {
+            text = "Consent & Listen"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#042F2E"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg("#2DD4BF", 8 * density)
+            setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (34 * density).toInt()
+            ).apply { topMargin = (6 * density).toInt() }
+            setOnClickListener { onConfirmConsentAndStart() }
+        }
+        consentBox.addView(consentMsg)
+        consentBox.addView(consentAction)
+        consentBanner = consentBox
+
+        val transcript = TextView(context).apply {
+            text = "Waiting for live speech..."
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, (4 * density).toInt())
+        }
+        transcriptText = transcript
+
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (170 * density).toInt()
+            )
+            background = roundedBg("#131C30", 10 * density)
+            val sp = (8 * density).toInt()
+            setPadding(sp, sp, sp, sp)
+        }
+        val answer = TextView(context).apply {
+            text = "Instant answer will stream here..."
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setLineSpacing(2 * density, 1.12f)
+        }
+        answerText = answer
+        scroll.addView(answer)
+
+        val latency = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#34D399"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, (4 * density).toInt(), 0, 0)
+            visibility = View.GONE
+        }
+        latencyText = latency
+
+        body.addView(consentBox)
+        body.addView(transcript)
+        body.addView(scroll)
+        body.addView(latency)
+
+        container.addView(header)
+        container.addView(body)
+
+        try {
+            windowManager.addView(container, lp)
+            rootView = container
+            params = lp
+        } catch (_: Exception) {
+            rootView = null
+            params = null
+        }
+    }
+
+    private fun render(state: CopilotUiState) {
+        val density = context.resources.displayMetrics.density
+        val activeColor = when {
+            state.isListening -> "#34D399"
+            state.callStatus == CallStatus.ACTIVE -> "#F59E0B"
+            else -> "#64748B"
+        }
+        statusDot?.background = roundedBg(activeColor, 4 * density)
+        statusText?.text = buildString {
+            when {
+                state.isListening && state.effectsStatus.aecActive -> append("Live · AEC")
+                state.isListening -> append("Live")
+                state.callStatus == CallStatus.ACTIVE -> append("Call Active")
+                else -> append("Paused")
+            }
+        }
+
+        if (state.isSpeakerphoneOn) {
+            spkBadge?.text = "SPK ON"
+            spkBadge?.setTextColor(Color.parseColor("#34D399"))
+            spkBadge?.background = roundedBg("#0E3328", 6 * density)
+        } else {
+            spkBadge?.text = "SPK OFF"
+            spkBadge?.setTextColor(Color.parseColor("#F59E0B"))
+            spkBadge?.background = roundedBg("#33230C", 6 * density)
+        }
+
+        modeChip?.text = state.settings.answerMode.label
+        pauseBtn?.text = if (state.isListening) "⏸" else "▶"
+
+        val showConsent = state.needsCallConsentPrompt && !state.isListening
+        consentBanner?.visibility = if (showConsent) View.VISIBLE else View.GONE
+        if (showConsent) {
+            consentText?.text = if (state.isSpeakerphoneOn) {
+                "Call active (Speakerphone ON). Confirm consent to start listening."
+            } else {
+                "Call active — turn on Speakerphone and confirm consent to listen."
+            }
+        }
+
+        val liveLine = state.partialTranscript.ifBlank { state.lastQuestion }
+        transcriptText?.text = if (liveLine.isNotBlank()) "Q: $liveLine" else state.listenerStatus
+
+        val rawAnswer = when {
+            state.streamingAnswer.isNotBlank() -> state.streamingAnswer
+            state.isGenerating -> "Streaming answer..."
+            !state.errorMessage.isNullOrBlank() -> state.errorMessage
+            else -> "Waiting for a question grounded in your active docs..."
+        }
+        answerText?.text = formatOverlayMarkdown(rawAnswer)
+
+        val lat = formatLatency(state.currentFirstTokenMs, state.currentTotalMs)
+        val docsTag = if (state.currentDocsUsed.isNotEmpty()) {
+            " · ${state.currentDocsUsed.first().take(16)}"
+        } else {
+            ""
+        }
+        if (lat.isNotBlank()) {
+            latencyText?.visibility = View.VISIBLE
+            latencyText?.text = "$lat$docsTag"
+        } else {
+            latencyText?.visibility = View.GONE
+        }
+    }
+
+    private fun makeActionPill(
+        label: String,
+        bgHex: String,
+        textHex: String,
+        density: Float,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(Color.parseColor(textHex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedBg(bgHex, 8 * density)
+            val size = (24 * density).toInt()
+            layoutParams = LinearLayout.LayoutParams(size, size).apply { leftMargin = (4 * density).toInt() }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun roundedBg(hex: String, radiusPx: Float): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(hex))
+            cornerRadius = radiusPx
+        }
+    }
+
+    private fun formatOverlayMarkdown(raw: String): CharSequence {
+        val builder = SpannableStringBuilder()
+        val lines = raw.replace("\r\n", "\n").lines()
+        lines.forEachIndexed { idx, line ->
+            val trimmed = line.trimStart()
+            val cleanLine = when {
+                trimmed.startsWith("- ") -> "• " + trimmed.drop(2)
+                trimmed.startsWith("* ") -> "• " + trimmed.drop(2)
+                trimmed.startsWith("### ") -> trimmed.drop(4)
+                trimmed.startsWith("## ") -> trimmed.drop(3)
+                else -> line
+            }
+            if (cleanLine.startsWith("•")) {
+                val start = builder.length
+                builder.append("•")
+                builder.setSpan(
+                    ForegroundColorSpan(Color.parseColor("#2DD4BF")),
+                    start,
+                    start + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                appendBold(builder, cleanLine.drop(1))
+            } else {
+                appendBold(builder, cleanLine)
+            }
+            if (idx < lines.lastIndex) builder.append('\n')
+        }
+        return builder
+    }
+
+    private fun appendBold(builder: SpannableStringBuilder, text: String) {
+        var cursor = 0
+        while (cursor < text.length) {
+            val open = text.indexOf("**", cursor)
+            if (open == -1) {
+                builder.append(text.substring(cursor))
+                break
+            }
+            val close = text.indexOf("**", open + 2)
+            if (close == -1) {
+                builder.append(text.substring(cursor))
+                break
+            }
+            builder.append(text.substring(cursor, open))
+            val bStart = builder.length
+            builder.append(text.substring(open + 2, close))
+            builder.setSpan(StyleSpan(Typeface.BOLD), bStart, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            cursor = close + 2
+        }
+    }
+}

@@ -38,6 +38,32 @@ class GeminiPayloadBuilderTest {
     }
 
     @Test
+    fun audioRequestIncludesInlineWavDataAndFilterInstructions() {
+        val raw = GeminiPayloadBuilder.buildAudioRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            wavBase64 = "UklGRg==",
+            documentContext = "=== DOCUMENT: ravichavan_jav ===\nJava, Spring Boot, Microservices",
+            mode = AnswerMode.BULLETS,
+            language = AnswerLanguage.MATCH_SPEAKER,
+            customRoleContext = "Java Backend interview",
+            questionsOnly = true,
+            ignoreOwnVoice = true
+        )
+        val json = JSONObject(raw)
+        val parts = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        assertEquals(2, parts.length())
+        val inline = parts.getJSONObject(1).getJSONObject("inlineData")
+        assertEquals("audio/wav", inline.getString("mimeType"))
+        assertEquals("UklGRg==", inline.getString("data"))
+
+        val systemText = json.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(systemText.contains("[SKIP]"))
+        assertTrue(systemText.contains("TRANSCRIPT:"))
+        assertTrue(systemText.contains("ANSWER:"))
+        assertTrue(systemText.contains("Echo / self-voice filter"))
+    }
+
+    @Test
     fun flash38UsesLowThinkingInsteadOfMinimal() {
         assertEquals("LOW", GeminiPayloadBuilder.chooseThinkingLevel("gemini-3.8-flash"))
         assertEquals("MINIMAL", GeminiPayloadBuilder.chooseThinkingLevel("gemini-3.1-flash-lite"))
