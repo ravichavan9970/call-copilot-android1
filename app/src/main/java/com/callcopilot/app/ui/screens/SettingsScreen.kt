@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -98,6 +99,7 @@ import com.callcopilot.app.ui.theme.TextSecondary
 fun SettingsScreen(
     state: CopilotUiState,
     onSave: (AppSettings) -> Unit,
+    onSaveCustomPrompt: (prompt: String, enabled: Boolean) -> Unit,
     onTestConnection: (apiKey: String, modelId: String) -> Unit,
     onToggleHrLiveCallMode: (Boolean) -> Unit,
     onRequestMicPermission: () -> Unit,
@@ -121,6 +123,10 @@ fun SettingsScreen(
     var silenceTimeoutMs by remember(initial.silenceTimeoutMs) { mutableLongStateOf(initial.silenceTimeoutMs) }
     var autoAnswer by remember(initial.autoAnswer) { mutableStateOf(initial.autoAnswer) }
     var customRole by remember(initial.customRoleContext) { mutableStateOf(initial.customRoleContext) }
+    var customSystemPrompt by remember(initial.customSystemPrompt) { mutableStateOf(initial.customSystemPrompt) }
+    var customSystemPromptEnabled by remember(initial.customSystemPromptEnabled) {
+        mutableStateOf(initial.customSystemPromptEnabled)
+    }
 
     var audioEngineMode by remember(initial.audioEngineMode) { mutableStateOf(initial.audioEngineMode) }
     var enableNoiseSuppressor by remember(initial.enableNoiseSuppressor) { mutableStateOf(initial.enableNoiseSuppressor) }
@@ -347,6 +353,90 @@ fun SettingsScreen(
 
                 Text(
                     text = "Encrypted with Android Keystore and stored only on this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
+        }
+
+        // Custom System Prompt (Highest-Priority Persona & Rules)
+        item {
+            SettingsCard(title = "Custom System Prompt", icon = Icons.Filled.AutoAwesome) {
+                SettingSwitchRow(
+                    title = "Use custom system prompt",
+                    subtitle = "Sent to Gemini as the top-priority system_instruction on every turn — overrides default persona, tone, length, and format.",
+                    checked = customSystemPromptEnabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled && customSystemPrompt.isBlank()) {
+                            customSystemPromptEnabled = true
+                        } else {
+                            customSystemPromptEnabled = enabled
+                            onSaveCustomPrompt(customSystemPrompt, enabled)
+                        }
+                    }
+                )
+
+                OutlinedTextField(
+                    value = customSystemPrompt,
+                    onValueChange = { customSystemPrompt = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 7,
+                    label = { Text("Custom prompt / system instruction") },
+                    placeholder = {
+                        Text(
+                            "e.g. You are a senior Java Backend Engineer. Answer strictly in 3 crisp bullet points, focus on Spring Boot & AWS, no greetings or filler.",
+                            color = TextMuted,
+                            fontSize = 12.5.sp
+                        )
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = textFieldColors()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${customSystemPrompt.trim().length} chars",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (customSystemPrompt.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    customSystemPrompt = ""
+                                    customSystemPromptEnabled = false
+                                    onSaveCustomPrompt("", false)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Clear", color = TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val shouldEnable = customSystemPrompt.isNotBlank() && (customSystemPromptEnabled || !initial.customSystemPromptEnabled)
+                                customSystemPromptEnabled = shouldEnable
+                                onSaveCustomPrompt(customSystemPrompt, shouldEnable)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, TealAccent.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("Save Prompt", color = TealAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Quick toggle is also available on the Live screen. Your uploaded resume and role/context remain attached unless overridden.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
@@ -608,6 +698,8 @@ fun SettingsScreen(
                             silenceTimeoutMs = silenceTimeoutMs,
                             autoAnswer = autoAnswer,
                             customRoleContext = customRole.trim(),
+                            customSystemPrompt = customSystemPrompt.trim(),
+                            customSystemPromptEnabled = customSystemPromptEnabled && customSystemPrompt.isNotBlank(),
                             audioEngineMode = audioEngineMode,
                             enableNoiseSuppressor = enableNoiseSuppressor,
                             enableAecAndNs = enableAecAndNs,

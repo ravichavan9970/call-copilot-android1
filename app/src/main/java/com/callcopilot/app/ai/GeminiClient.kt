@@ -60,6 +60,7 @@ class GeminiClient {
         mode: AnswerMode,
         language: AnswerLanguage,
         customRoleContext: String,
+        customSystemPrompt: String = "",
         recentHistory: List<Pair<String, String>>,
         onDelta: (accumulatedText: String, firstTokenMs: Long) -> Unit
     ): StreamResult = withContext(Dispatchers.IO) {
@@ -81,7 +82,8 @@ class GeminiClient {
                 language = language,
                 customRoleContext = customRoleContext,
                 recentHistory = recentHistory,
-                includeThinkingConfig = true
+                includeThinkingConfig = true,
+                customSystemPrompt = customSystemPrompt
             ),
             includeThinkingConfig = true,
             startedAtNanos = startedAt,
@@ -101,7 +103,8 @@ class GeminiClient {
                 language = language,
                 customRoleContext = customRoleContext,
                 recentHistory = recentHistory,
-                includeThinkingConfig = false
+                includeThinkingConfig = false,
+                customSystemPrompt = customSystemPrompt
             ),
             includeThinkingConfig = false,
             startedAtNanos = startedAt,
@@ -117,6 +120,7 @@ class GeminiClient {
         mode: AnswerMode,
         language: AnswerLanguage,
         customRoleContext: String,
+        customSystemPrompt: String = "",
         questionsOnly: Boolean,
         ignoreOwnVoice: Boolean,
         recentHistory: List<Pair<String, String>>,
@@ -150,7 +154,8 @@ class GeminiClient {
                 questionsOnly = questionsOnly,
                 ignoreOwnVoice = ignoreOwnVoice,
                 recentHistory = recentHistory,
-                includeThinkingConfig = true
+                includeThinkingConfig = true,
+                customSystemPrompt = customSystemPrompt
             ),
             includeThinkingConfig = true,
             startedAtNanos = startedAt,
@@ -170,7 +175,8 @@ class GeminiClient {
                 questionsOnly = questionsOnly,
                 ignoreOwnVoice = ignoreOwnVoice,
                 recentHistory = recentHistory,
-                includeThinkingConfig = false
+                includeThinkingConfig = false,
+                customSystemPrompt = customSystemPrompt
             ),
             includeThinkingConfig = false,
             startedAtNanos = startedAt,

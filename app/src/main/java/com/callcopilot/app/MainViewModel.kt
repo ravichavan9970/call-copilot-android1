@@ -26,6 +26,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun markPendingAutoShowHud() = engine.markPendingAutoShowHud()
     fun setIgnoreOwnVoiceQuick(enabled: Boolean) = engine.setIgnoreOwnVoiceQuick(enabled)
     fun setQuestionsOnlyQuick(enabled: Boolean) = engine.setQuestionsOnlyQuick(enabled)
+    fun setCustomSystemPromptEnabledQuick(enabled: Boolean) = engine.setCustomSystemPromptEnabledQuick(enabled)
+    fun saveCustomSystemPrompt(prompt: String, enabled: Boolean) = engine.saveCustomSystemPrompt(prompt, enabled)
     fun setHrLiveCallMode(enabled: Boolean) = engine.setHrLiveCallMode(enabled)
     fun setSecondDeviceMode(enabled: Boolean) = engine.setSecondDeviceMode(enabled)
     fun saveSettings(updated: AppSettings) = engine.saveSettings(updated)

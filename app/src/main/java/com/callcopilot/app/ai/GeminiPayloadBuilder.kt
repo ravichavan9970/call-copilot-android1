@@ -39,9 +39,17 @@ object GeminiPayloadBuilder {
         mode: AnswerMode,
         language: AnswerLanguage,
         customRoleContext: String,
-        hasDocuments: Boolean
+        hasDocuments: Boolean,
+        customSystemPrompt: String = ""
     ): String {
+        val custom = customSystemPrompt.trim()
         return buildString {
+            if (custom.isNotBlank()) {
+                appendLine("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION (strictly obey every rule, tone, length, persona, and format below across every turn; this OVERRIDES any conflicting default rules below):")
+                appendLine(custom)
+                appendLine()
+                appendLine("FALLBACK DEFAULTS (apply ONLY where the custom system instruction above does not specify otherwise):")
+            }
             appendLine("You are answering a live interview or professional call directly AS the user/candidate.")
             appendLine("ALWAYS write in confident, polished, natural first person ('I', 'I've', 'my', 'we') as if speaking directly to the interviewer.")
             appendLine("STRICT PERSONA RULES:")
@@ -70,9 +78,17 @@ object GeminiPayloadBuilder {
         customRoleContext: String,
         hasDocuments: Boolean,
         questionsOnly: Boolean,
-        ignoreOwnVoice: Boolean
+        ignoreOwnVoice: Boolean,
+        customSystemPrompt: String = ""
     ): String {
+        val custom = customSystemPrompt.trim()
         return buildString {
+            if (custom.isNotBlank()) {
+                appendLine("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION (strictly obey every rule, tone, length, persona, and format for the ANSWER below across every turn; this OVERRIDES any conflicting default rules below, while keeping the TRANSCRIPT:/ANSWER: wrapper required for parsing):")
+                appendLine(custom)
+                appendLine()
+                appendLine("FALLBACK DEFAULTS (apply ONLY where the custom system instruction above does not specify otherwise):")
+            }
             appendLine("You are answering a live interview or professional call directly AS the user/candidate from the attached audio clip.")
             appendLine("ALWAYS write the ANSWER in confident, polished, natural first person ('I', 'I've', 'my', 'we') as if speaking directly to the interviewer.")
             appendLine("STRICT PERSONA RULES:")
@@ -105,9 +121,14 @@ object GeminiPayloadBuilder {
         question: String,
         documentContext: String,
         recentHistory: List<Pair<String, String>> = emptyList(),
-        customRoleContext: String = ""
+        customRoleContext: String = "",
+        hasCustomSystemPrompt: Boolean = false
     ): String {
         return buildString {
+            if (hasCustomSystemPrompt) {
+                appendLine("REMINDER: Strictly follow the highest-priority custom system instruction above on this turn.")
+                appendLine()
+            }
             if (customRoleContext.isNotBlank()) {
                 appendLine("TARGET ROLE / CONTEXT: ${customRoleContext.trim()}")
                 appendLine()
@@ -133,9 +154,14 @@ object GeminiPayloadBuilder {
     fun buildAudioUserContextText(
         documentContext: String,
         recentHistory: List<Pair<String, String>> = emptyList(),
-        customRoleContext: String = ""
+        customRoleContext: String = "",
+        hasCustomSystemPrompt: Boolean = false
     ): String {
         return buildString {
+            if (hasCustomSystemPrompt) {
+                appendLine("REMINDER: Strictly follow the highest-priority custom system instruction above on this turn.")
+                appendLine()
+            }
             if (customRoleContext.isNotBlank()) {
                 appendLine("TARGET ROLE / CONTEXT: ${customRoleContext.trim()}")
                 appendLine()
@@ -165,16 +191,24 @@ object GeminiPayloadBuilder {
         language: AnswerLanguage,
         customRoleContext: String,
         recentHistory: List<Pair<String, String>> = emptyList(),
-        includeThinkingConfig: Boolean = true
+        includeThinkingConfig: Boolean = true,
+        customSystemPrompt: String = ""
     ): String {
         val thinkingLevel = if (includeThinkingConfig) chooseThinkingLevel(modelId) else null
         val systemText = buildSystemPrompt(
             mode = mode,
             language = language,
             customRoleContext = customRoleContext,
-            hasDocuments = documentContext.isNotBlank()
+            hasDocuments = documentContext.isNotBlank(),
+            customSystemPrompt = customSystemPrompt
         )
-        val userText = buildUserPrompt(question, documentContext, recentHistory, customRoleContext)
+        val userText = buildUserPrompt(
+            question = question,
+            documentContext = documentContext,
+            recentHistory = recentHistory,
+            customRoleContext = customRoleContext,
+            hasCustomSystemPrompt = customSystemPrompt.isNotBlank()
+        )
 
         val generationConfig = JSONObject().apply {
             put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel, includeTranscriptHeader = false))
@@ -212,7 +246,8 @@ object GeminiPayloadBuilder {
         questionsOnly: Boolean,
         ignoreOwnVoice: Boolean,
         recentHistory: List<Pair<String, String>> = emptyList(),
-        includeThinkingConfig: Boolean = true
+        includeThinkingConfig: Boolean = true,
+        customSystemPrompt: String = ""
     ): String {
         val thinkingLevel = if (includeThinkingConfig) chooseThinkingLevel(modelId) else null
         val systemText = buildAudioSystemPrompt(
@@ -221,9 +256,15 @@ object GeminiPayloadBuilder {
             customRoleContext = customRoleContext,
             hasDocuments = documentContext.isNotBlank(),
             questionsOnly = questionsOnly,
-            ignoreOwnVoice = ignoreOwnVoice
+            ignoreOwnVoice = ignoreOwnVoice,
+            customSystemPrompt = customSystemPrompt
         )
-        val userText = buildAudioUserContextText(documentContext, recentHistory, customRoleContext)
+        val userText = buildAudioUserContextText(
+            documentContext = documentContext,
+            recentHistory = recentHistory,
+            customRoleContext = customRoleContext,
+            hasCustomSystemPrompt = customSystemPrompt.isNotBlank()
+        )
 
         val generationConfig = JSONObject().apply {
             put("maxOutputTokens", maxOutputTokensFor(mode, thinkingLevel, includeTranscriptHeader = true))

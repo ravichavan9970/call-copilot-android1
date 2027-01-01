@@ -401,6 +401,16 @@ private fun CallCopilotRoot(
                     onSelectMode = viewModel::selectAnswerMode,
                     onToggleQuestionsOnly = viewModel::setQuestionsOnlyQuick,
                     onToggleIgnoreOwnVoice = viewModel::setIgnoreOwnVoiceQuick,
+                    onToggleCustomPrompt = { enabled ->
+                        if (enabled && state.settings.customSystemPrompt.isBlank()) {
+                            currentTab = AppTab.SETTINGS
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Add your custom system prompt below, then tap Save Prompt.")
+                            }
+                        } else {
+                            viewModel.setCustomSystemPromptEnabledQuick(enabled)
+                        }
+                    },
                     onClearAnswer = viewModel::clearAnswer,
                     onClearHistory = viewModel::clearHistory,
                     onDismissTip = viewModel::dismissTipBanner,
@@ -434,6 +444,7 @@ private fun CallCopilotRoot(
                 AppTab.SETTINGS -> SettingsScreen(
                     state = state,
                     onSave = viewModel::saveSettings,
+                    onSaveCustomPrompt = viewModel::saveCustomSystemPrompt,
                     onTestConnection = viewModel::testGeminiConnection,
                     onToggleHrLiveCallMode = handleToggleHrLiveCallMode,
                     onRequestMicPermission = {

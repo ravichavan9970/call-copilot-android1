@@ -109,6 +109,7 @@ fun LiveScreen(
     onSelectMode: (AnswerMode) -> Unit,
     onToggleQuestionsOnly: (Boolean) -> Unit,
     onToggleIgnoreOwnVoice: (Boolean) -> Unit,
+    onToggleCustomPrompt: (Boolean) -> Unit,
     onClearAnswer: () -> Unit,
     onClearHistory: () -> Unit,
     onDismissTip: () -> Unit,
@@ -271,27 +272,48 @@ fun LiveScreen(
                 )
             }
 
-            // Quick echo / noise filter toggles
+            // Quick echo, noise filter, and Custom System Prompt toggles
             item {
-                Row(
+                val customPromptActive = state.settings.customSystemPromptEnabled &&
+                    state.settings.customSystemPrompt.isNotBlank()
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     FilterChip(
                         selected = state.settings.questionsOnly,
                         onClick = { onToggleQuestionsOnly(!state.settings.questionsOnly) },
-                        label = { Text("Questions only", fontSize = 12.sp) },
+                        label = { Text("Questions only", fontSize = 11.5.sp) },
                         colors = compactChipColors(),
-                        border = compactChipBorder(state.settings.questionsOnly),
-                        modifier = Modifier.weight(1f)
+                        border = compactChipBorder(state.settings.questionsOnly)
                     )
                     FilterChip(
                         selected = state.settings.ignoreOwnVoice,
                         onClick = { onToggleIgnoreOwnVoice(!state.settings.ignoreOwnVoice) },
-                        label = { Text("Ignore my voice", fontSize = 12.sp) },
+                        label = { Text("Ignore my voice", fontSize = 11.5.sp) },
                         colors = compactChipColors(),
-                        border = compactChipBorder(state.settings.ignoreOwnVoice),
-                        modifier = Modifier.weight(1f)
+                        border = compactChipBorder(state.settings.ignoreOwnVoice)
+                    )
+                    FilterChip(
+                        selected = customPromptActive,
+                        onClick = { onToggleCustomPrompt(!customPromptActive) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (customPromptActive) TealAccent else TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (customPromptActive) "Custom Prompt ON" else "Custom Prompt",
+                                fontSize = 11.5.sp
+                            )
+                        },
+                        colors = compactChipColors(),
+                        border = compactChipBorder(customPromptActive)
                     )
                 }
             }

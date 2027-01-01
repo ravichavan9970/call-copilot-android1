@@ -115,4 +115,61 @@ class GeminiPayloadBuilderTest {
                 .orEmpty().contains("SAFETY")
         )
     }
+
+    @Test
+    fun customSystemPromptTakesTopPriorityInTextAndAudioRequests() {
+        val customRule = "Always reply in exactly 2 crisp sentences as a Principal Java Architect."
+        val textRaw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            question = "Explain garbage collection in Java",
+            documentContext = "=== DOCUMENT: ravichavan_jav ===\nJava 17, Spring Boot",
+            mode = AnswerMode.BULLETS,
+            language = AnswerLanguage.ENGLISH,
+            customRoleContext = "Java Backend",
+            customSystemPrompt = customRule
+        )
+        val textJson = JSONObject(textRaw)
+        val textSys = textJson.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val textUser = textJson.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(textSys.startsWith("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION"))
+        assertTrue(textSys.indexOf(customRule) < textSys.indexOf("FALLBACK DEFAULTS"))
+        assertTrue(textUser.startsWith("REMINDER: Strictly follow the highest-priority custom system instruction"))
+
+        val audioRaw = GeminiPayloadBuilder.buildAudioRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            wavBase64 = "UklGRg==",
+            documentContext = "=== DOCUMENT: ravichavan_jav ===\nJava 17, Spring Boot",
+            mode = AnswerMode.BULLETS,
+            language = AnswerLanguage.MATCH_SPEAKER,
+            customRoleContext = "Java Backend",
+            questionsOnly = true,
+            ignoreOwnVoice = false,
+            customSystemPrompt = customRule
+        )
+        val audioJson = JSONObject(audioRaw)
+        val audioSys = audioJson.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val audioUser = audioJson.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(audioSys.startsWith("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION"))
+        assertTrue(audioSys.indexOf(customRule) < audioSys.indexOf("FALLBACK DEFAULTS"))
+        assertTrue(audioSys.contains("TRANSCRIPT:"))
+        assertTrue(audioUser.startsWith("REMINDER: Strictly follow the highest-priority custom system instruction"))
+    }
+
+    @Test
+    fun blankCustomSystemPromptKeepsDefaultInstructionsClean() {
+        val raw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            question = "Tell me about yourself",
+            documentContext = "",
+            mode = AnswerMode.BULLETS,
+            language = AnswerLanguage.ENGLISH,
+            customRoleContext = "",
+            customSystemPrompt = "   "
+        )
+        val json = JSONObject(raw)
+        val sys = json.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val user = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+        assertFalse(sys.contains("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION"))
+        assertFalse(user.contains("REMINDER: Strictly follow"))
+    }
 }

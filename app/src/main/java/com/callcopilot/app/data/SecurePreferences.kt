@@ -33,6 +33,8 @@ class SecurePreferences(context: Context) {
             silenceTimeoutMs = prefs.getLong(KEY_SILENCE_TIMEOUT_MS, 900L).coerceIn(650L, 2500L),
             autoAnswer = prefs.getBoolean(KEY_AUTO_ANSWER, true),
             customRoleContext = prefs.getString(KEY_CUSTOM_ROLE, "") ?: "",
+            customSystemPrompt = prefs.getString(KEY_CUSTOM_SYSTEM_PROMPT, "") ?: "",
+            customSystemPromptEnabled = prefs.getBoolean(KEY_CUSTOM_SYSTEM_PROMPT_ENABLED, false),
             tipDismissed = prefs.getBoolean(KEY_TIP_DISMISSED, false),
             hrLiveCallMode = prefs.getBoolean(KEY_HR_LIVE_CALL_MODE, false),
             secondDeviceMode = prefs.getBoolean(KEY_SECOND_DEVICE_MODE, false),
@@ -78,6 +80,8 @@ class SecurePreferences(context: Context) {
             .putLong(KEY_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs.coerceIn(650L, 2500L))
             .putBoolean(KEY_AUTO_ANSWER, settings.autoAnswer)
             .putString(KEY_CUSTOM_ROLE, settings.customRoleContext.trim())
+            .putString(KEY_CUSTOM_SYSTEM_PROMPT, settings.customSystemPrompt.trim())
+            .putBoolean(KEY_CUSTOM_SYSTEM_PROMPT_ENABLED, settings.customSystemPromptEnabled)
             .putBoolean(KEY_TIP_DISMISSED, settings.tipDismissed)
             .putBoolean(KEY_HR_LIVE_CALL_MODE, settings.hrLiveCallMode)
             .putBoolean(KEY_SECOND_DEVICE_MODE, settings.secondDeviceMode)
@@ -94,6 +98,17 @@ class SecurePreferences(context: Context) {
 
     fun setAnswerMode(mode: AnswerMode) {
         prefs.edit().putString(KEY_ANSWER_MODE, mode.id).apply()
+    }
+
+    fun setCustomSystemPrompt(prompt: String, enabled: Boolean) {
+        prefs.edit()
+            .putString(KEY_CUSTOM_SYSTEM_PROMPT, prompt.trim())
+            .putBoolean(KEY_CUSTOM_SYSTEM_PROMPT_ENABLED, enabled)
+            .apply()
+    }
+
+    fun setCustomSystemPromptEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CUSTOM_SYSTEM_PROMPT_ENABLED, enabled).apply()
     }
 
     fun setTipDismissed(dismissed: Boolean) {
@@ -182,6 +197,8 @@ class SecurePreferences(context: Context) {
         private const val KEY_SILENCE_TIMEOUT_MS = "silence_timeout_ms"
         private const val KEY_AUTO_ANSWER = "auto_answer"
         private const val KEY_CUSTOM_ROLE = "custom_role_context"
+        private const val KEY_CUSTOM_SYSTEM_PROMPT = "custom_system_prompt"
+        private const val KEY_CUSTOM_SYSTEM_PROMPT_ENABLED = "custom_system_prompt_enabled"
         private const val KEY_TIP_DISMISSED = "tip_dismissed"
 
         private const val KEY_HR_LIVE_CALL_MODE = "hr_live_call_mode"

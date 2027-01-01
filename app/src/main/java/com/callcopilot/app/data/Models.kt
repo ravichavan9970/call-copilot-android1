@@ -159,6 +159,8 @@ data class AppSettings(
     val silenceTimeoutMs: Long = 900L,
     val autoAnswer: Boolean = true,
     val customRoleContext: String = "",
+    val customSystemPrompt: String = "",
+    val customSystemPromptEnabled: Boolean = false,
     val tipDismissed: Boolean = false,
     // v1.2+ call modes
     val hrLiveCallMode: Boolean = false,

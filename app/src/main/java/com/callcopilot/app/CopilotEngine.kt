@@ -814,6 +814,46 @@ class CopilotEngine(private val application: Application) {
         }
     }
 
+    fun setCustomSystemPromptEnabledQuick(enabled: Boolean) {
+        val currentPrompt = _uiState.value.settings.customSystemPrompt.trim()
+        if (enabled && currentPrompt.isBlank()) {
+            _uiState.update {
+                it.copy(infoMessage = "Add your custom system prompt in Settings first, then toggle it ON.")
+            }
+            return
+        }
+        prefs.setCustomSystemPromptEnabled(enabled)
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(customSystemPromptEnabled = enabled),
+                infoMessage = if (enabled) {
+                    "Custom prompt ON — overrides defaults on every answer."
+                } else {
+                    "Custom prompt OFF — using default interview instructions."
+                }
+            )
+        }
+    }
+
+    fun saveCustomSystemPrompt(prompt: String, enabled: Boolean) {
+        val trimmed = prompt.trim()
+        val effectiveEnabled = enabled && trimmed.isNotBlank()
+        prefs.setCustomSystemPrompt(trimmed, effectiveEnabled)
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    customSystemPrompt = trimmed,
+                    customSystemPromptEnabled = effectiveEnabled
+                ),
+                infoMessage = when {
+                    trimmed.isBlank() -> "Custom system prompt cleared."
+                    effectiveEnabled -> "Custom system prompt saved & active on every answer."
+                    else -> "Custom system prompt saved (currently OFF)."
+                }
+            )
+        }
+    }
+
     private fun handleVadUtterance(wavBytes: ByteArray, durationMs: Long) {
         val state = _uiState.value
         if (!state.settings.autoAnswer) {
@@ -851,6 +891,11 @@ class CopilotEngine(private val application: Application) {
                 val docContext = DocumentRetriever.buildContext(activeDocs, state.settings.customRoleContext)
                 val docNames = activeDocs.map { it.name }
                 val recentPairs = _uiState.value.history.take(2).reversed().map { it.question to it.answer }
+                val activeCustomPrompt = if (state.settings.customSystemPromptEnabled) {
+                    state.settings.customSystemPrompt.trim()
+                } else {
+                    ""
+                }
 
                 _uiState.update { it.copy(currentDocsUsed = docNames) }
 
@@ -862,6 +907,7 @@ class CopilotEngine(private val application: Application) {
                     mode = state.settings.answerMode,
                     language = state.settings.answerLanguage,
                     customRoleContext = state.settings.customRoleContext,
+                    customSystemPrompt = activeCustomPrompt,
                     questionsOnly = state.settings.questionsOnly,
                     ignoreOwnVoice = state.settings.ignoreOwnVoice,
                     recentHistory = recentPairs,
@@ -1022,6 +1068,11 @@ class CopilotEngine(private val application: Application) {
                 )
                 val docNames = activeDocs.map { it.name }
                 val recentPairs = _uiState.value.history.take(2).reversed().map { it.question to it.answer }
+                val activeCustomPrompt = if (state.settings.customSystemPromptEnabled) {
+                    state.settings.customSystemPrompt.trim()
+                } else {
+                    ""
+                }
 
                 _uiState.update { it.copy(currentDocsUsed = docNames) }
 
@@ -1033,6 +1084,7 @@ class CopilotEngine(private val application: Application) {
                     mode = mode,
                     language = state.settings.answerLanguage,
                     customRoleContext = state.settings.customRoleContext,
+                    customSystemPrompt = activeCustomPrompt,
                     recentHistory = recentPairs,
                     onDelta = { accumulated, firstMs ->
                         _uiState.update {
