@@ -180,14 +180,14 @@ class AudioRecordEngine(
         onUtteranceReady(wav, utterance.durationMs)
     }
 
-    fun stop() {
+    fun stop(notifyStatus: Boolean = true) {
         running.set(false)
         captureJob?.cancel()
         captureJob = null
         vad.reset()
         onRmsLevel(0f)
         onSpeechActive(false)
-        onStatusChanged("Paused")
+        if (notifyStatus) onStatusChanged("Paused")
     }
 
     @SuppressLint("MissingPermission")

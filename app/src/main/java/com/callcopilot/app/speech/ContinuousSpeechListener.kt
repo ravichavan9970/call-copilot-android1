@@ -47,7 +47,7 @@ class ContinuousSpeechListener(
         }
     }
 
-    fun stop() {
+    fun stop(notifyStatus: Boolean = true) {
         isListening = false
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.post {
@@ -56,7 +56,7 @@ class ContinuousSpeechListener(
             } catch (_: Exception) {
             }
             onRmsChanged(0f)
-            onStatusChanged("Paused")
+            if (notifyStatus) onStatusChanged("Paused")
         }
     }
 

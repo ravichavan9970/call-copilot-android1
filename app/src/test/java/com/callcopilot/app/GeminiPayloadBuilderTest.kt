@@ -97,4 +97,17 @@ class GeminiPayloadBuilderTest {
         assertTrue(GeminiPayloadBuilder.extractErrorMessage(429, "{}").contains("Rate limit"))
         assertTrue(GeminiPayloadBuilder.extractErrorMessage(404, "{}").contains("Model not found"))
     }
+
+    @Test
+    fun finishDiagnosticsExplainEmptyResponses() {
+        assertNull(GeminiPayloadBuilder.extractFinishDiagnostic("""{"candidates":[{"finishReason":"STOP"}]}"""))
+        assertTrue(
+            GeminiPayloadBuilder.extractFinishDiagnostic("""{"candidates":[{"finishReason":"MAX_TOKENS"}]}""")
+                .orEmpty().contains("token limit")
+        )
+        assertTrue(
+            GeminiPayloadBuilder.extractFinishDiagnostic("""{"promptFeedback":{"blockReason":"SAFETY"}}""")
+                .orEmpty().contains("SAFETY")
+        )
+    }
 }

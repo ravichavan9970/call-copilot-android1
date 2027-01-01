@@ -316,8 +316,8 @@ class CopilotEngine(private val application: Application) {
     }
 
     fun pauseListening(statusText: String = "Paused") {
-        audioRecordEngine.stop()
-        speechListener.stop()
+        audioRecordEngine.stop(notifyStatus = false)
+        speechListener.stop(notifyStatus = false)
         _uiState.update {
             it.copy(
                 isListening = false,
@@ -356,10 +356,9 @@ class CopilotEngine(private val application: Application) {
     }
 
     fun stopSession() {
-        answerJob?.cancel()
-        geminiClient.cancelActiveStream()
-        audioRecordEngine.stop()
-        speechListener.stop()
+        // Keep any already-in-flight answer streaming cleanly instead of cutting it off mid-sentence.
+        audioRecordEngine.stop(notifyStatus = false)
+        speechListener.stop(notifyStatus = false)
         hudController.hide()
         CallCopilotService.stopService(application)
         _uiState.update {
@@ -367,12 +366,11 @@ class CopilotEngine(private val application: Application) {
                 isSessionActive = false,
                 isListening = false,
                 isSpeakingDetected = false,
-                isGenerating = false,
                 isHudVisible = false,
                 micLevel = 0f,
                 partialTranscript = "",
                 needsCallConsentPrompt = false,
-                listenerStatus = "Ready"
+                listenerStatus = if (it.isGenerating) "Finishing answer..." else "Ready"
             )
         }
     }
@@ -434,7 +432,7 @@ class CopilotEngine(private val application: Application) {
     private fun handleVadUtterance(wavBytes: ByteArray, durationMs: Long) {
         val state = _uiState.value
         if (!state.settings.autoAnswer) {
-            _uiState.update { it.copy(listenerStatus = "Captured ${durationMs / 1000.0}s clip (auto-answer off)") }
+            _uiState.update { it.copy(listenerStatus = "Captured ${String.format("%.1f", durationMs / 1000.0)}s clip (auto-answer off)") }
             return
         }
         if (state.settings.apiKey.isBlank()) {
@@ -444,13 +442,19 @@ class CopilotEngine(private val application: Application) {
             return
         }
 
+        // Do not let a tiny cough/noise clip (< 1.2s) cancel an answer currently streaming.
+        if (state.isGenerating && durationMs < 1200L) {
+            return
+        }
+
         answerJob?.cancel()
-        geminiClient.cancelActiveStream()
+        val durationLabel = String.format("%.1f", durationMs / 1000.0)
 
         answerJob = scope.launch {
             _uiState.update {
                 it.copy(
-                    partialTranscript = "Transcribing & thinking...",
+                    partialTranscript = "Sending ${durationLabel}s audio clip...",
+                    listenerStatus = "Streaming answer...",
                     isGenerating = true,
                     currentFirstTokenMs = null,
                     currentTotalMs = null,
@@ -481,7 +485,7 @@ class CopilotEngine(private val application: Application) {
                             _uiState.update {
                                 it.copy(
                                     partialTranscript = "",
-                                    listenerStatus = "Listening (ignored noise/non-question)"
+                                    listenerStatus = "Skipped noise/small talk (${durationLabel}s)"
                                 )
                             }
                         } else {
@@ -497,18 +501,48 @@ class CopilotEngine(private val application: Application) {
                     }
                 )
 
-                if (result.skipped || result.answer.isBlank()) {
+                if (result.skipped) {
                     _uiState.update {
                         it.copy(
                             isGenerating = false,
                             partialTranscript = "",
-                            listenerStatus = "Listening (skipped noise/small talk)"
+                            listenerStatus = if (it.isListening) {
+                                "Listening (skipped ${durationLabel}s noise/small talk)"
+                            } else {
+                                "Ready (last clip skipped by filter)"
+                            }
                         )
                     }
                     return@launch
                 }
 
-                val questionText = result.transcript.ifBlank { "Live audio question (${durationMs / 1000.0}s)" }
+                // Auto-fallback: if Gemini transcribed the question cleanly but omitted the answer section,
+                // run a fast text-only answer call so the user is never left with an empty Answer card.
+                if (result.answer.isBlank()) {
+                    if (result.transcript.isNotBlank()) {
+                        _uiState.update {
+                            it.copy(
+                                isGenerating = false,
+                                partialTranscript = "",
+                                lastQuestion = result.transcript,
+                                listenerStatus = "Retrying as text..."
+                            )
+                        }
+                        askQuestion(result.transcript, state.settings.answerMode)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isGenerating = false,
+                                partialTranscript = "",
+                                errorMessage = result.diagnostic
+                                    ?: "No answer returned for ${durationLabel}s clip. Try tapping Get Answer, switching to SpeechRecognizer in Settings, or checking Test Key."
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                val questionText = result.transcript.ifBlank { "Live audio question (${durationLabel}s)" }
                 val entry = QaEntry(
                     id = UUID.randomUUID().toString(),
                     question = questionText,
@@ -528,6 +562,7 @@ class CopilotEngine(private val application: Application) {
                         isGenerating = false,
                         currentFirstTokenMs = result.firstTokenMs,
                         currentTotalMs = result.totalMs,
+                        listenerStatus = if (current.isListening) "Listening (VAD ready)" else "Ready",
                         history = (listOf(entry) + current.history).take(30)
                     )
                 }
@@ -538,6 +573,7 @@ class CopilotEngine(private val application: Application) {
                     it.copy(
                         isGenerating = false,
                         partialTranscript = "",
+                        listenerStatus = if (it.isListening) "Listening (VAD ready)" else "Ready",
                         errorMessage = e.message ?: "Audio streaming failed."
                     )
                 }
@@ -571,17 +607,18 @@ class CopilotEngine(private val application: Application) {
         }
 
         answerJob?.cancel()
-        geminiClient.cancelActiveStream()
 
         answerJob = scope.launch {
             _uiState.update {
                 it.copy(
                     lastQuestion = question,
+                    partialTranscript = "",
                     streamingAnswer = "",
                     isGenerating = true,
                     currentFirstTokenMs = null,
                     currentTotalMs = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    listenerStatus = "Streaming answer..."
                 )
             }
             try {
@@ -628,6 +665,7 @@ class CopilotEngine(private val application: Application) {
                         isGenerating = false,
                         currentFirstTokenMs = result.firstTokenMs,
                         currentTotalMs = result.totalMs,
+                        listenerStatus = if (current.isListening) "Listening (VAD ready)" else "Ready",
                         history = (listOf(entry) + current.history).take(30)
                     )
                 }
@@ -637,6 +675,7 @@ class CopilotEngine(private val application: Application) {
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
+                        listenerStatus = if (it.isListening) "Listening (VAD ready)" else "Ready",
                         errorMessage = e.message ?: "Failed to get answer from Gemini."
                     )
                 }
@@ -762,7 +801,6 @@ class CopilotEngine(private val application: Application) {
 
     fun clearAnswer() {
         answerJob?.cancel()
-        geminiClient.cancelActiveStream()
         _uiState.update {
             it.copy(
                 lastQuestion = "",
@@ -771,7 +809,8 @@ class CopilotEngine(private val application: Application) {
                 isGenerating = false,
                 currentFirstTokenMs = null,
                 currentTotalMs = null,
-                errorMessage = null
+                errorMessage = null,
+                listenerStatus = if (it.isListening) "Listening (VAD ready)" else "Ready"
             )
         }
     }

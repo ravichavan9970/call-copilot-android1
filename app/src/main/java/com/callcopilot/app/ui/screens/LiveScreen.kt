@@ -269,8 +269,18 @@ fun LiveScreen(
                     status = state.listenerStatus,
                     partialText = state.partialTranscript,
                     lastQuestion = state.lastQuestion,
-                    showAskNow = state.isListening || state.partialTranscript.isNotBlank() || (!state.settings.autoAnswer && state.lastQuestion.isNotBlank()),
-                    onManualAsk = onAskNow
+                    actionLabel = when {
+                        state.isListening -> "Answer Now (Flush Speech)"
+                        state.lastQuestion.isNotBlank() && !state.isGenerating -> "Get Answer Now"
+                        else -> null
+                    },
+                    onManualAsk = {
+                        if (state.isListening) {
+                            onAskNow()
+                        } else if (state.lastQuestion.isNotBlank()) {
+                            onAskQuestion(state.lastQuestion, null)
+                        }
+                    }
                 )
             }
 
@@ -702,7 +712,7 @@ private fun TranscriptCard(
     status: String,
     partialText: String,
     lastQuestion: String,
-    showAskNow: Boolean,
+    actionLabel: String?,
     onManualAsk: () -> Unit
 ) {
     Card(
@@ -772,12 +782,12 @@ private fun TranscriptCard(
                 )
             }
 
-            if (showAskNow) {
+            if (actionLabel != null) {
                 TextButton(
                     onClick = onManualAsk,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text("Answer Now (Flush Speech)", color = TealAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text(actionLabel, color = TealAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 }
             }
         }

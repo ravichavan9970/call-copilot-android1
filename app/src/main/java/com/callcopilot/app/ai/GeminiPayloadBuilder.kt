@@ -29,9 +29,9 @@ object GeminiPayloadBuilder {
         val base = when (mode) {
             AnswerMode.BULLETS -> 320
             AnswerMode.PARAGRAPH -> 260
-            AnswerMode.DETAILED -> 700
+            AnswerMode.DETAILED -> 760
         }
-        val extra = (if (thinkingLevel == "LOW") 400 else 0) + (if (includeTranscriptHeader) 120 else 0)
+        val extra = (if (thinkingLevel == "LOW") 400 else 0) + (if (includeTranscriptHeader) 160 else 0)
         return base + extra
     }
 
@@ -77,12 +77,13 @@ object GeminiPayloadBuilder {
                 appendLine("User context / role: ${customRoleContext.trim()}")
             }
             if (questionsOnly) {
-                appendLine("Noise & small-talk filter: If the clip is silence, background noise, coughs, filler ('okay', 'yeah', 'hello', 'hmm'), or clearly NOT a question or prompt asking for an answer/explanation, respond with ONLY: [SKIP]")
+                appendLine("Noise & small-talk filter: Respond with ONLY [SKIP] if the clip is pure silence, background noise, coughs, or 1–3 word greetings/fillers ('okay', 'yeah', 'hello', 'hmm', 'can you hear me').")
+                appendLine("IMPORTANT: Treat interview prompts and requests WITHOUT a question mark—such as 'tell me about yourself', 'walk me through your resume', 'introduce yourself', 'explain Spring Boot', 'describe your project'—as valid questions and ALWAYS answer them!")
             }
             if (ignoreOwnVoice) {
-                appendLine("Echo / self-voice filter: Focus on incoming interviewer/caller questions or requests. If the clip sounds like the user briefly acknowledging ('sure', 'right', 'let me check', 'thank you') or stating a finished answer rather than asking a question, respond with ONLY: [SKIP]")
+                appendLine("Echo / self-voice filter: Only return [SKIP] if the clip is clearly a brief acknowledgment ('sure', 'right', 'got it', 'thank you', 'let me check'). Never skip real questions or interview prompts.")
             }
-            appendLine("Otherwise, respond STRICTLY in this exact two-part format (no extra preamble):")
+            appendLine("Otherwise, respond STRICTLY in plain text using this exact two-part format (do NOT wrap labels in markdown **bold** or ### headings):")
             appendLine("TRANSCRIPT: <concise verbatim transcript of what was asked>")
             appendLine("ANSWER:")
             appendLine(mode.instruction)
@@ -261,6 +262,29 @@ object GeminiPayloadBuilder {
             out.toString()
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    /**
+     * Extracts any blockReason or finishReason from a Gemini SSE chunk for clear empty-response diagnostics.
+     */
+    fun extractFinishDiagnostic(jsonString: String): String? {
+        return try {
+            val root = JSONObject(jsonString)
+            val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+            if (blockReason.isNotBlank() && blockReason != "BLOCK_REASON_UNSPECIFIED") {
+                return "Blocked by Gemini safety filter ($blockReason)."
+            }
+            val candidates = root.optJSONArray("candidates") ?: return null
+            if (candidates.length() == 0) return null
+            val finishReason = candidates.getJSONObject(0).optString("finishReason", "")
+            when {
+                finishReason.isBlank() || finishReason == "STOP" -> null
+                finishReason == "MAX_TOKENS" -> "Response hit token limit before finishing — try Bullets or Paragraph mode."
+                else -> "Gemini stopped early ($finishReason)."
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -2,6 +2,7 @@ package com.callcopilot.app.ai
 
 import com.callcopilot.app.data.AnswerLanguage
 import com.callcopilot.app.data.AnswerMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -17,12 +18,12 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 data class StreamResult(
     val fullText: String,
     val firstTokenMs: Long?,
-    val totalMs: Long
+    val totalMs: Long,
+    val diagnostic: String? = null
 )
 
 data class AudioStreamResult(
@@ -30,7 +31,8 @@ data class AudioStreamResult(
     val transcript: String,
     val answer: String,
     val firstTokenMs: Long?,
-    val totalMs: Long
+    val totalMs: Long,
+    val diagnostic: String? = null
 )
 
 data class ConnectionTestResult(
@@ -41,19 +43,14 @@ data class ConnectionTestResult(
 
 class GeminiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val activeCallRef = AtomicReference<Call?>(null)
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .build()
-
-    fun cancelActiveStream() {
-        activeCallRef.getAndSet(null)?.cancel()
-    }
 
     suspend fun streamAnswer(
         apiKey: String,
@@ -186,7 +183,8 @@ class GeminiClient {
             transcript = parsedFinal.transcript,
             answer = parsedFinal.answer.trim(),
             firstTokenMs = result.firstTokenMs,
-            totalMs = result.totalMs
+            totalMs = result.totalMs,
+            diagnostic = result.diagnostic
         )
     }
 
@@ -206,8 +204,13 @@ class GeminiClient {
             .post(bodyJson.toRequestBody(jsonMediaType))
             .build()
 
-        val call = client.newCall(request)
-        activeCallRef.getAndSet(call)?.cancel()
+        val call: Call = client.newCall(request)
+        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+        val cancelHandle = job?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                call.cancel()
+            }
+        }
 
         try {
             call.execute().use { response ->
@@ -223,11 +226,22 @@ class GeminiClient {
                     ?: throw IOException("Gemini returned an empty response stream.")
                 val accumulated = StringBuilder()
                 var firstTokenMs: Long? = null
+                var finishDiagnostic: String? = null
 
                 while (!source.exhausted()) {
                     currentCoroutineContext().ensureActive()
                     val line = source.readUtf8Line() ?: break
-                    val delta = GeminiPayloadBuilder.parseSseLine(line) ?: continue
+                    val trimmed = line.trim()
+                    if (!trimmed.startsWith("data:")) continue
+                    val payload = trimmed.removePrefix("data:").trim()
+                    if (payload.isEmpty() || payload == "[DONE]") continue
+
+                    val diag = GeminiPayloadBuilder.extractFinishDiagnostic(payload)
+                    if (diag != null) finishDiagnostic = diag
+
+                    val delta = GeminiPayloadBuilder.extractTextFromResponseJson(payload)
+                    if (delta.isEmpty()) continue
+
                     if (firstTokenMs == null) {
                         firstTokenMs = ((System.nanoTime() - startedAtNanos) / 1_000_000L).coerceAtLeast(1L)
                     }
@@ -238,12 +252,22 @@ class GeminiClient {
                 val totalMs = ((System.nanoTime() - startedAtNanos) / 1_000_000L).coerceAtLeast(1L)
                 val finalText = accumulated.toString().trim()
                 if (finalText.isEmpty()) {
-                    throw IOException("No answer text was returned. Try rephrasing or switching models.")
+                    throw IOException(finishDiagnostic ?: "No answer text was returned. Tap Test Key in Settings or switch model.")
                 }
-                return StreamResult(fullText = finalText, firstTokenMs = firstTokenMs, totalMs = totalMs)
+                return StreamResult(
+                    fullText = finalText,
+                    firstTokenMs = firstTokenMs,
+                    totalMs = totalMs,
+                    diagnostic = finishDiagnostic
+                )
             }
+        } catch (e: IOException) {
+            if (call.isCanceled()) {
+                throw CancellationException("Stream cancelled")
+            }
+            throw e
         } finally {
-            activeCallRef.compareAndSet(call, null)
+            cancelHandle?.dispose()
         }
     }
 
