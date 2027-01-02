@@ -133,7 +133,12 @@ class GeminiPayloadBuilderTest {
         val textUser = textJson.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
         assertTrue(textSys.startsWith("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION"))
         assertTrue(textSys.indexOf(customRule) < textSys.indexOf("FALLBACK DEFAULTS"))
+        assertFalse(textSys.contains("STRICT PERSONA RULES"))
+        assertFalse(textSys.contains("Format strictly as 3 to 5"))
+        assertTrue(textSys.contains("PRIORITY RULE:"))
         assertTrue(textUser.startsWith("REMINDER: Strictly follow the highest-priority custom system instruction"))
+        assertTrue(textUser.contains("REFERENCE BACKGROUND"))
+        assertTrue(textUser.contains("USER QUESTION:"))
 
         val audioRaw = GeminiPayloadBuilder.buildAudioRequestJson(
             modelId = "gemini-3.5-flash-lite",
@@ -144,6 +149,7 @@ class GeminiPayloadBuilderTest {
             customRoleContext = "Java Backend",
             questionsOnly = true,
             ignoreOwnVoice = false,
+            recentHistory = listOf("Q1" to "A1", "Q2" to "A2"),
             customSystemPrompt = customRule
         )
         val audioJson = JSONObject(audioRaw)
@@ -151,8 +157,14 @@ class GeminiPayloadBuilderTest {
         val audioUser = audioJson.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
         assertTrue(audioSys.startsWith("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION"))
         assertTrue(audioSys.indexOf(customRule) < audioSys.indexOf("FALLBACK DEFAULTS"))
+        assertFalse(audioSys.contains("STRICT PERSONA RULES"))
+        assertFalse(audioSys.contains("Format strictly as 3 to 5"))
+        assertTrue(audioSys.contains("PRIORITY RULE:"))
         assertTrue(audioSys.contains("TRANSCRIPT:"))
+        assertTrue(audioSys.contains("ANSWER:"))
         assertTrue(audioUser.startsWith("REMINDER: Strictly follow the highest-priority custom system instruction"))
+        assertTrue(audioUser.contains("RECENT CONTEXT"))
+        assertTrue(audioUser.contains("REFERENCE BACKGROUND"))
     }
 
     @Test

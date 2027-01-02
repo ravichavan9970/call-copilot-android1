@@ -422,7 +422,12 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                val shouldEnable = customSystemPrompt.isNotBlank() && (customSystemPromptEnabled || !initial.customSystemPromptEnabled)
+                                val shouldEnable = when {
+                                    customSystemPrompt.isBlank() -> false
+                                    customSystemPromptEnabled -> true
+                                    initial.customSystemPrompt.isBlank() -> true
+                                    else -> false
+                                }
                                 customSystemPromptEnabled = shouldEnable
                                 onSaveCustomPrompt(customSystemPrompt, shouldEnable)
                             },
@@ -433,6 +438,14 @@ fun SettingsScreen(
                             Text("Save Prompt", color = TealAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                         }
                     }
+                }
+
+                if (customSystemPromptEnabled && customSystemPrompt.isBlank()) {
+                    Text(
+                        text = "Type your custom prompt above and tap Save Prompt to activate it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberWarn
+                    )
                 }
 
                 Text(

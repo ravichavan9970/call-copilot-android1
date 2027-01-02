@@ -2,6 +2,11 @@
 
 A real-time Android live-call & meeting assistant built with **Kotlin + Jetpack Compose** that streams fast answers from **Gemini Flash** grounded in your uploaded **resume or reference documents (`PDF`, `DOCX`, `TXT`, `MD`)**.
 
+## What's New in v1.4.1 (Custom System Prompt Priority Fix)
+
+- **Stricter Custom Prompt Priority:** Removed conflicting `ALWAYS` / `STRICT PERSONA RULES` / `Format strictly` defaults whenever a custom system prompt is enabled, added explicit `PRIORITY RULE` reinforcement in both text and audio requests, and switched background/question wrappers to neutral phrasing (`REFERENCE BACKGROUND` / `USER QUESTION:`).
+- **Settings `Save Prompt` Fix:** Saving edits to an already-saved custom prompt no longer unexpectedly flips the toggle back ON if you turned it OFF, while still auto-enabling on your very first save. Also adds a clear reminder if toggled ON while the text field is empty.
+
 ## What's New in v1.4.0 (Custom System Prompt)
 
 - **Custom System Prompt (`Settings` + `Live` Quick Toggle):** Add and save your own custom system instruction in **Settings → Custom System Prompt** (with ON/OFF toggle, multi-line editor, character counter, `Clear`, and `Save Prompt`). Toggle it on/off anytime directly from the **`Custom Prompt`** chip on the **Live** screen.
@@ -22,7 +27,7 @@ A real-time Android live-call & meeting assistant built with **Kotlin + Jetpack 
 
 ## Install on Android
 
-1. Open **[Releases](../../releases)** and download the latest `CallCopilot-v1.4.0.apk`.
+1. Open **[Releases](../../releases)** and download the latest `CallCopilot-v1.4.1.apk`.
 2. Open the downloaded file and tap **Install** (allow *Install unknown apps* if prompted).
 3. In **Settings**: complete the 4-permission **Setup Checklist**, paste your free [Gemini API key](https://aistudio.google.com/apikey), tap **Test Key**, and set your **Optional role / context** (e.g. `Java / Backend Developer`).
 4. In **Docs**: upload your resume or reference notes (`PDF`, `DOCX`, `TXT`, `MD`).

@@ -49,6 +49,19 @@ object GeminiPayloadBuilder {
                 appendLine(custom)
                 appendLine()
                 appendLine("FALLBACK DEFAULTS (apply ONLY where the custom system instruction above does not specify otherwise):")
+                appendLine("- If the custom instruction does not define a persona or voice, answer directly as the user/candidate in natural first person ('I', 'I've', 'my', 'we').")
+                appendLine("- If the custom instruction does not specify otherwise, avoid mentioning 'the resume', 'the uploaded document', or robotic AI labels.")
+                if (hasDocuments) {
+                    appendLine("- Use the provided background facts when relevant; do not invent contradictory facts.")
+                }
+                if (customRoleContext.isNotBlank()) {
+                    appendLine("- Role context (only if compatible with the custom instruction): ${customRoleContext.trim()}")
+                }
+                appendLine("- Default formatting (ONLY if the custom instruction does not specify format or length): ${mode.label} (${mode.shortDescription}).")
+                appendLine("- Default language (ONLY if the custom instruction does not specify language): ${language.instruction}")
+                appendLine()
+                appendLine("PRIORITY RULE: Whenever any fallback default conflicts with the custom system instruction above, ALWAYS follow the custom system instruction.")
+                return@buildString
             }
             appendLine("You are answering a live interview or professional call directly AS the user/candidate.")
             appendLine("ALWAYS write in confident, polished, natural first person ('I', 'I've', 'my', 'we') as if speaking directly to the interviewer.")
@@ -88,6 +101,29 @@ object GeminiPayloadBuilder {
                 appendLine(custom)
                 appendLine()
                 appendLine("FALLBACK DEFAULTS (apply ONLY where the custom system instruction above does not specify otherwise):")
+                appendLine("- If the custom instruction does not define a persona or voice, write the ANSWER directly as the user/candidate in natural first person ('I', 'I've', 'my', 'we').")
+                appendLine("- If the custom instruction does not specify otherwise, avoid mentioning 'the resume', 'the uploaded document', or robotic AI labels.")
+                if (hasDocuments) {
+                    appendLine("- Use the provided background facts when relevant; do not invent contradictory facts.")
+                }
+                if (customRoleContext.isNotBlank()) {
+                    appendLine("- Role context (only if compatible with the custom instruction): ${customRoleContext.trim()}")
+                }
+                if (questionsOnly) {
+                    appendLine("Noise & small-talk filter: Respond with ONLY [SKIP] if the clip is pure silence, background noise, coughs, or 1–3 word greetings/fillers ('okay', 'yeah', 'hello', 'hmm', 'can you hear me').")
+                    appendLine("IMPORTANT: Treat interview prompts and requests WITHOUT a question mark—such as 'tell me about yourself', 'tell me your professional experience', 'walk me through your resume', 'introduce yourself', 'explain Spring Boot', 'describe your project'—as valid questions and ALWAYS answer them!")
+                }
+                if (ignoreOwnVoice) {
+                    appendLine("Echo / self-voice filter: Only return [SKIP] if the clip is clearly a brief acknowledgment ('sure', 'right', 'got it', 'thank you', 'let me check'). Never skip real questions or interview prompts.")
+                }
+                appendLine("- Default ANSWER formatting (ONLY if the custom instruction does not specify format or length): ${mode.label} (${mode.shortDescription}).")
+                appendLine("- Default ANSWER language (ONLY if the custom instruction does not specify language): ${language.instruction}")
+                appendLine("PRIORITY RULE: Whenever any fallback default conflicts with the custom system instruction above, ALWAYS follow the custom system instruction inside ANSWER.")
+                appendLine("Output wrapper (required for parsing; do NOT wrap labels in markdown **bold** or ### headings):")
+                appendLine("TRANSCRIPT: <concise verbatim transcript of what was asked>")
+                appendLine("ANSWER:")
+                appendLine("<your response strictly following the custom system instruction>")
+                return@buildString
             }
             appendLine("You are answering a live interview or professional call directly AS the user/candidate from the attached audio clip.")
             appendLine("ALWAYS write the ANSWER in confident, polished, natural first person ('I', 'I've', 'my', 'we') as if speaking directly to the interviewer.")
@@ -134,7 +170,11 @@ object GeminiPayloadBuilder {
                 appendLine()
             }
             if (documentContext.isNotBlank()) {
-                appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; use these exact facts; never mention this label or my name):")
+                if (hasCustomSystemPrompt) {
+                    appendLine("REFERENCE BACKGROUND (use when relevant to the custom system instruction above):")
+                } else {
+                    appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; use these exact facts; never mention this label or my name):")
+                }
                 appendLine(documentContext)
                 appendLine()
             }
@@ -146,7 +186,7 @@ object GeminiPayloadBuilder {
                 }
                 appendLine()
             }
-            appendLine("INTERVIEWER QUESTION:")
+            appendLine(if (hasCustomSystemPrompt) "USER QUESTION:" else "INTERVIEWER QUESTION:")
             append(question.trim())
         }.trim()
     }
@@ -167,7 +207,11 @@ object GeminiPayloadBuilder {
                 appendLine()
             }
             if (documentContext.isNotBlank()) {
-                appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; use these exact facts; never mention this label or my name):")
+                if (hasCustomSystemPrompt) {
+                    appendLine("REFERENCE BACKGROUND (use when relevant to the custom system instruction above):")
+                } else {
+                    appendLine("MY EXPERIENCE & BACKGROUND (speak naturally in first person; use these exact facts; never mention this label or my name):")
+                }
                 appendLine(documentContext)
                 appendLine()
             }
@@ -179,7 +223,13 @@ object GeminiPayloadBuilder {
                 }
                 appendLine()
             }
-            append("Listen to the attached audio clip and answer directly as me using the exact required format.")
+            append(
+                if (hasCustomSystemPrompt) {
+                    "Listen to the attached audio clip and respond using the required TRANSCRIPT:/ANSWER: wrapper while strictly obeying the custom system instruction above."
+                } else {
+                    "Listen to the attached audio clip and answer directly as me using the exact required format."
+                }
+            )
         }.trim()
     }
 
