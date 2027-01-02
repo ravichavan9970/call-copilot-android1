@@ -9,9 +9,9 @@ enum class AnswerMode(
     BULLETS(
         id = "bullets",
         label = "Bullets",
-        shortDescription = "3–5 crisp first-person talking points",
+        shortDescription = "3–4 crisp bullet points only",
         instruction = """
-            Format strictly as 3 to 5 crisp, first-person spoken talking points (start each line with "• ").
+            Format strictly as 3 to 4 crisp, first-person spoken bullet points only (start each line with "• ").
             Write as the candidate speaking directly ("I built...", "I designed...", "I worked on...") — under 22 words per bullet.
             Lead immediately with the strongest point. No headings, no labels like "Direct summary:", no closing AI filler.
         """.trimIndent()
@@ -19,24 +19,24 @@ enum class AnswerMode(
     PARAGRAPH(
         id = "paragraph",
         label = "Paragraph",
-        shortDescription = "Smooth spoken 3–4 sentence interview reply",
+        shortDescription = "1 clear paragraph (4–6 sentences)",
         instruction = """
-            Write one polished, natural first-person spoken paragraph (3 to 4 sentences, around 65 to 100 words) ready to say aloud to an interviewer.
-            Sound confident, clear, and conversational.
+            Write 1 clear, well-structured, natural first-person spoken paragraph (4 to 6 sentences) ready to say aloud to an interviewer.
+            Sound confident, thorough, clear, and conversational.
             No headings, no bullets, no markdown clutter, no meta-labels, and no closing AI prompts.
         """.trimIndent()
     ),
     DETAILED(
         id = "detailed",
         label = "Detailed",
-        shortDescription = "Polished, in-depth first-person interview answer",
+        shortDescription = "Thorough 150–250+ word HR & technical answer",
         instruction = """
-            Write a polished, professional, detailed first-person interview response (around 150 to 230 words) ready to speak aloud directly to the interviewer:
-            • Open directly with a strong 1–2 sentence overview of my experience and core focus.
-            • Follow with 3 to 5 concise, high-impact points or short paragraphs covering real projects, architecture, cloud/security, ownership, monitoring, and tech stack from the document — written naturally in first person ("I built...", "I designed...", "I implemented...").
-            • Close with one confident natural sentence (e.g. "I'd be happy to walk through any part of that architecture or implementation in more detail.").
-            NEVER include meta-labels like "Direct summary:", "Key supporting points:", "concrete details from the uploaded document:", or "Follow-up tip:".
-            NEVER ask AI assistant questions like "Would you like to dive deeper into how he...?".
+            Give a comprehensive, thorough, HR-and-technical interview-ready first-person answer (at least 150 to 250 words). Do NOT compress or skip details when Detailed mode is selected.
+            Structure it cleanly as follows (without robotic meta-labels like "Direct summary:" or "Key supporting points:"):
+            • Start with a short, direct 1–2 sentence summary line at the top.
+            • Follow with 5 to 7 detailed bullet points (start each line with "• ") explaining the "how", tools/technologies/architecture used, and exact hands-on examples, roles, and metrics from my uploaded resume/background (never invent facts that contradict the resume, and never mention the filename or third person).
+            • Close with a short, confident closing line on impact, measurable results, or what I learned.
+            NEVER ask AI assistant questions like "Would you like to dive deeper...?" or add "Follow-up tip:".
         """.trimIndent()
     );
 

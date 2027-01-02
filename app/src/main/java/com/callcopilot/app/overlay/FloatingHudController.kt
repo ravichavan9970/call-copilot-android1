@@ -66,8 +66,11 @@ class FloatingHudController(
     private var consentText: TextView? = null
     private var consentActionBtn: Button? = null
     private var transcriptText: TextView? = null
+    private var answerScroll: ScrollView? = null
     private var answerText: TextView? = null
     private var latencyText: TextView? = null
+    private var lastRenderedQuestion: String = ""
+    private var currentScrollHeightPx: Int = 0
 
     fun canDrawOverlays(): Boolean = try {
         Settings.canDrawOverlays(context)
@@ -142,8 +145,11 @@ class FloatingHudController(
         rootView = null
         expandedCard = null
         collapsedPill = null
+        answerScroll = null
         params = null
         isAutoCollapsedForMicBlock = false
+        currentScrollHeightPx = 0
+        lastRenderedQuestion = ""
     }
 
     private fun resetToDefaultPosition() {
@@ -310,7 +316,7 @@ class FloatingHudController(
                         val maxY = (metrics.heightPixels - (84 * metrics.density).toInt()).coerceAtLeast(minY)
                         currentParams.x = (initialX + dx.toInt()).coerceIn(-maxAbsX, maxAbsX)
                         currentParams.y = (initialY + dy.toInt()).coerceIn(minY, maxY)
-                        runCatching { windowManager.updateViewLayout(container, currentParams) }
+                        runCatching { windowManager.updateViewLayout(root, currentParams) }
                     }
                     true
                 }
@@ -370,20 +376,31 @@ class FloatingHudController(
         }
         transcriptText = transcript
 
+        val initialScrollHeight = (180 * density).toInt()
+        currentScrollHeightPx = initialScrollHeight
         val scroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (170 * density).toInt()
+                initialScrollHeight
             )
             background = roundedBg("#131C30", 10 * density)
             val sp = (8 * density).toInt()
             setPadding(sp, sp, sp, sp)
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            isNestedScrollingEnabled = true
+            overScrollMode = View.OVER_SCROLL_ALWAYS
         }
+        answerScroll = scroll
         val answer = TextView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             text = "Instant answer will stream here..."
             setTextColor(Color.parseColor("#F1F5F9"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setLineSpacing(2 * density, 1.12f)
+            setLineSpacing(2 * density, 1.14f)
         }
         answerText = answer
         scroll.addView(answer)
@@ -589,6 +606,33 @@ class FloatingHudController(
 
         val liveLine = state.partialTranscript.ifBlank { state.lastQuestion }
         transcriptText?.text = if (liveLine.isNotBlank()) "Q: $liveLine" else state.listenerStatus
+
+        // Expand the HUD scroll area dynamically for Detailed / Paragraph modes so long answers aren't cramped or cut off.
+        val screenHeightPx = context.resources.displayMetrics.heightPixels
+        val targetScrollHeight = when (state.settings.answerMode) {
+            com.callcopilot.app.data.AnswerMode.BULLETS -> (180 * density).toInt()
+            com.callcopilot.app.data.AnswerMode.PARAGRAPH -> (220 * density).toInt()
+            com.callcopilot.app.data.AnswerMode.DETAILED ->
+                (320 * density).toInt().coerceAtMost((screenHeightPx * 0.44f).toInt())
+        }
+        if (targetScrollHeight != currentScrollHeightPx) {
+            answerScroll?.let { scrollView ->
+                val slp = scrollView.layoutParams
+                if (slp != null) {
+                    slp.height = targetScrollHeight
+                    scrollView.layoutParams = slp
+                    currentScrollHeightPx = targetScrollHeight
+                    if (root != null && lp != null) {
+                        runCatching { windowManager.updateViewLayout(root, lp) }
+                    }
+                    clampToScreenBounds()
+                }
+            }
+        }
+        if (state.lastQuestion.isNotBlank() && state.lastQuestion != lastRenderedQuestion) {
+            lastRenderedQuestion = state.lastQuestion
+            answerScroll?.post { answerScroll?.scrollTo(0, 0) }
+        }
 
         val rawAnswer = when {
             state.streamingAnswer.isNotBlank() -> state.streamingAnswer

@@ -27,13 +27,16 @@ object GeminiPayloadBuilder {
 
     fun maxOutputTokensFor(mode: AnswerMode, thinkingLevel: String?, includeTranscriptHeader: Boolean = false): Int {
         val base = when (mode) {
-            AnswerMode.BULLETS -> 320
-            AnswerMode.PARAGRAPH -> 260
-            AnswerMode.DETAILED -> 760
+            AnswerMode.BULLETS -> 250
+            AnswerMode.PARAGRAPH -> 400
+            AnswerMode.DETAILED -> 1200
         }
         val extra = (if (thinkingLevel == "LOW") 400 else 0) + (if (includeTranscriptHeader) 160 else 0)
         return base + extra
     }
+
+    private fun detailedOverrideDirective(): String =
+        "MODE PRIORITY OVERRIDE (DETAILED): This selected Detailed tab OVERRIDES any 'keep it short', 'be brief', 'concise', '10–15 seconds', or short-bullet rules inside the base prompt. Do NOT compress or skip details — always deliver a full, complete, thorough answer (at least 150–250 words)."
 
     fun buildSystemPrompt(
         mode: AnswerMode,
@@ -57,10 +60,15 @@ object GeminiPayloadBuilder {
                 if (customRoleContext.isNotBlank()) {
                     appendLine("- Role context (only if compatible with the custom instruction): ${customRoleContext.trim()}")
                 }
-                appendLine("- Default formatting (ONLY if the custom instruction does not specify format or length): ${mode.label} (${mode.shortDescription}).")
+                appendLine("- Default formatting (selected mode: ${mode.label} — apply ONLY where the custom instruction does not specify otherwise):")
+                appendLine(mode.instruction)
                 appendLine("- Default language (ONLY if the custom instruction does not specify language): ${language.instruction}")
+                if (mode == AnswerMode.DETAILED) {
+                    appendLine()
+                    appendLine(detailedOverrideDirective())
+                }
                 appendLine()
-                appendLine("PRIORITY RULE: Whenever any fallback default conflicts with the custom system instruction above, ALWAYS follow the custom system instruction.")
+                appendLine("PRIORITY RULE: Whenever any fallback default conflicts with the custom system instruction above, ALWAYS follow the custom system instruction (except Detailed mode overrides any base 'keep it short' / '10–15 seconds' brevity rules unless the custom instruction explicitly demands a shorter cap).")
                 return@buildString
             }
             appendLine("You are answering a live interview or professional call directly AS the user/candidate.")
@@ -79,9 +87,13 @@ object GeminiPayloadBuilder {
             if (customRoleContext.isNotBlank()) {
                 appendLine("TARGET ROLE & FOCUS (tailor terminology, depth, and examples specifically to this role): ${customRoleContext.trim()}")
             }
-            appendLine("Formatting rule:")
-            appendLine(mode.instruction)
             appendLine("Language rule: ${language.instruction}")
+            if (mode == AnswerMode.DETAILED) {
+                appendLine()
+                appendLine(detailedOverrideDirective())
+            }
+            appendLine("Formatting rule (selected mode: ${mode.label}):")
+            appendLine(mode.instruction)
         }.trim()
     }
 
@@ -116,9 +128,13 @@ object GeminiPayloadBuilder {
                 if (ignoreOwnVoice) {
                     appendLine("Echo / self-voice filter: Only return [SKIP] if the clip is clearly a brief acknowledgment ('sure', 'right', 'got it', 'thank you', 'let me check'). Never skip real questions or interview prompts.")
                 }
-                appendLine("- Default ANSWER formatting (ONLY if the custom instruction does not specify format or length): ${mode.label} (${mode.shortDescription}).")
+                appendLine("- Default ANSWER formatting (selected mode: ${mode.label} — apply ONLY where the custom instruction does not specify otherwise):")
+                appendLine(mode.instruction)
                 appendLine("- Default ANSWER language (ONLY if the custom instruction does not specify language): ${language.instruction}")
-                appendLine("PRIORITY RULE: Whenever any fallback default conflicts with the custom system instruction above, ALWAYS follow the custom system instruction inside ANSWER.")
+                if (mode == AnswerMode.DETAILED) {
+                    appendLine(detailedOverrideDirective())
+                }
+                appendLine("PRIORITY RULE: Whenever any fallback default conflicts with the custom system instruction above, ALWAYS follow the custom system instruction inside ANSWER (while Detailed mode overrides any base 'keep it short' / '10–15 seconds' brevity rules unless the custom instruction explicitly demands a shorter cap).")
                 appendLine("Output wrapper (required for parsing; do NOT wrap labels in markdown **bold** or ### headings):")
                 appendLine("TRANSCRIPT: <concise verbatim transcript of what was asked>")
                 appendLine("ANSWER:")
@@ -145,11 +161,15 @@ object GeminiPayloadBuilder {
             if (ignoreOwnVoice) {
                 appendLine("Echo / self-voice filter: Only return [SKIP] if the clip is clearly a brief acknowledgment ('sure', 'right', 'got it', 'thank you', 'let me check'). Never skip real questions or interview prompts.")
             }
+            appendLine("Language rule: ${language.instruction}")
+            if (mode == AnswerMode.DETAILED) {
+                appendLine()
+                appendLine(detailedOverrideDirective())
+            }
             appendLine("Otherwise, respond STRICTLY in plain text using this exact two-part format (do NOT wrap labels in markdown **bold** or ### headings):")
             appendLine("TRANSCRIPT: <concise verbatim transcript of what was asked>")
             appendLine("ANSWER:")
             appendLine(mode.instruction)
-            appendLine("Language rule: ${language.instruction}")
         }.trim()
     }
 
@@ -158,11 +178,16 @@ object GeminiPayloadBuilder {
         documentContext: String,
         recentHistory: List<Pair<String, String>> = emptyList(),
         customRoleContext: String = "",
-        hasCustomSystemPrompt: Boolean = false
+        hasCustomSystemPrompt: Boolean = false,
+        mode: AnswerMode = AnswerMode.BULLETS
     ): String {
         return buildString {
             if (hasCustomSystemPrompt) {
                 appendLine("REMINDER: Strictly follow the highest-priority custom system instruction above on this turn.")
+                appendLine()
+            }
+            if (mode == AnswerMode.DETAILED) {
+                appendLine("MODE REMINDER (DETAILED): Deliver a full, comprehensive, un-compressed answer (at least 150–250 words: short opening summary + 5–7 detailed bullets with exact resume examples/tools/how + short closing on impact/results). Override any 'keep it short' / '10–15 seconds' base rules.")
                 appendLine()
             }
             if (customRoleContext.isNotBlank()) {
@@ -195,11 +220,16 @@ object GeminiPayloadBuilder {
         documentContext: String,
         recentHistory: List<Pair<String, String>> = emptyList(),
         customRoleContext: String = "",
-        hasCustomSystemPrompt: Boolean = false
+        hasCustomSystemPrompt: Boolean = false,
+        mode: AnswerMode = AnswerMode.BULLETS
     ): String {
         return buildString {
             if (hasCustomSystemPrompt) {
                 appendLine("REMINDER: Strictly follow the highest-priority custom system instruction above on this turn.")
+                appendLine()
+            }
+            if (mode == AnswerMode.DETAILED) {
+                appendLine("MODE REMINDER (DETAILED): Deliver a full, comprehensive, un-compressed ANSWER (at least 150–250 words: short opening summary + 5–7 detailed bullets with exact resume examples/tools/how + short closing on impact/results). Override any 'keep it short' / '10–15 seconds' base rules.")
                 appendLine()
             }
             if (customRoleContext.isNotBlank()) {
@@ -257,7 +287,8 @@ object GeminiPayloadBuilder {
             documentContext = documentContext,
             recentHistory = recentHistory,
             customRoleContext = customRoleContext,
-            hasCustomSystemPrompt = customSystemPrompt.isNotBlank()
+            hasCustomSystemPrompt = customSystemPrompt.isNotBlank(),
+            mode = mode
         )
 
         val generationConfig = JSONObject().apply {
@@ -313,7 +344,8 @@ object GeminiPayloadBuilder {
             documentContext = documentContext,
             recentHistory = recentHistory,
             customRoleContext = customRoleContext,
-            hasCustomSystemPrompt = customSystemPrompt.isNotBlank()
+            hasCustomSystemPrompt = customSystemPrompt.isNotBlank(),
+            mode = mode
         )
 
         val generationConfig = JSONObject().apply {

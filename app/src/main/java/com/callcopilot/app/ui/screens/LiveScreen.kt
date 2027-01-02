@@ -1120,6 +1120,7 @@ private fun InstantAnswerCard(
             if (answer.isNotBlank()) {
                 Text(
                     text = formatted,
+                    modifier = Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodyLarge,
                     lineHeight = 25.sp
                 )
@@ -1212,7 +1213,7 @@ private fun HistoryCard(
                 text = formatted,
                 style = MaterialTheme.typography.bodySmall,
                 color = TextPrimary.copy(alpha = 0.88f),
-                maxLines = if (expanded) 40 else 3,
+                maxLines = if (expanded) 80 else 3,
                 overflow = TextOverflow.Ellipsis
             )
             Text(

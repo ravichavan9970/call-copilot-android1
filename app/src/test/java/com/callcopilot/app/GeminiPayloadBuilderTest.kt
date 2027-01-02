@@ -183,5 +183,76 @@ class GeminiPayloadBuilderTest {
         val user = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
         assertFalse(sys.contains("HIGHEST-PRIORITY CUSTOM SYSTEM INSTRUCTION"))
         assertFalse(user.contains("REMINDER: Strictly follow"))
+        assertFalse(sys.contains("MODE PRIORITY OVERRIDE (DETAILED)"))
+        assertFalse(user.contains("MODE REMINDER (DETAILED)"))
+    }
+
+    @Test
+    fun flashLiteTokenLimitsMatchAnswerModes() {
+        assertEquals(250, GeminiPayloadBuilder.maxOutputTokensFor(AnswerMode.BULLETS, "MINIMAL", false))
+        assertEquals(400, GeminiPayloadBuilder.maxOutputTokensFor(AnswerMode.PARAGRAPH, "MINIMAL", false))
+        assertEquals(1200, GeminiPayloadBuilder.maxOutputTokensFor(AnswerMode.DETAILED, "MINIMAL", false))
+        assertEquals(1360, GeminiPayloadBuilder.maxOutputTokensFor(AnswerMode.DETAILED, "MINIMAL", true))
+
+        val bulletsRaw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            question = "What is Spring Boot?",
+            documentContext = "",
+            mode = AnswerMode.BULLETS,
+            language = AnswerLanguage.ENGLISH,
+            customRoleContext = ""
+        )
+        assertEquals(250, JSONObject(bulletsRaw).getJSONObject("generationConfig").getInt("maxOutputTokens"))
+
+        val paraRaw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            question = "What is Spring Boot?",
+            documentContext = "",
+            mode = AnswerMode.PARAGRAPH,
+            language = AnswerLanguage.ENGLISH,
+            customRoleContext = ""
+        )
+        assertEquals(400, JSONObject(paraRaw).getJSONObject("generationConfig").getInt("maxOutputTokens"))
+
+        val detailedRaw = GeminiPayloadBuilder.buildRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            question = "Walk me through your microservices architecture",
+            documentContext = "=== DOCUMENT: Ravindra_Chavan_Resume.pdf ===\nJava, Spring Boot, AWS",
+            mode = AnswerMode.DETAILED,
+            language = AnswerLanguage.ENGLISH,
+            customRoleContext = "Java Backend"
+        )
+        val detailedJson = JSONObject(detailedRaw)
+        assertTrue(detailedJson.getJSONObject("generationConfig").getInt("maxOutputTokens") >= 1000)
+        val detailedSys = detailedJson.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val detailedUser = detailedJson.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(detailedSys.contains("MODE PRIORITY OVERRIDE (DETAILED)"))
+        assertTrue(detailedSys.contains("150 to 250 words"))
+        assertTrue(detailedSys.contains("5 to 7 detailed bullet points"))
+        assertTrue(detailedSys.contains("Do NOT compress or skip details"))
+        assertTrue(detailedUser.contains("MODE REMINDER (DETAILED)"))
+    }
+
+    @Test
+    fun detailedModeOverrideAppliesInAudioAndCustomPromptRequests() {
+        val raw = GeminiPayloadBuilder.buildAudioRequestJson(
+            modelId = "gemini-3.5-flash-lite",
+            wavBase64 = "UklGRg==",
+            documentContext = "=== DOCUMENT: Ravindra_Chavan_Resume.pdf ===\nSpring Boot, Kafka, AWS",
+            mode = AnswerMode.DETAILED,
+            language = AnswerLanguage.MATCH_SPEAKER,
+            customRoleContext = "Senior Java Developer",
+            questionsOnly = true,
+            ignoreOwnVoice = false,
+            customSystemPrompt = "Answer in a confident senior engineering tone."
+        )
+        val json = JSONObject(raw)
+        assertTrue(json.getJSONObject("generationConfig").getInt("maxOutputTokens") >= 1160)
+        val sys = json.getJSONObject("system_instruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val user = json.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(sys.contains("MODE PRIORITY OVERRIDE (DETAILED)"))
+        assertTrue(sys.contains("5 to 7 detailed bullet points"))
+        assertTrue(sys.contains("TRANSCRIPT:"))
+        assertTrue(user.contains("MODE REMINDER (DETAILED)"))
     }
 }

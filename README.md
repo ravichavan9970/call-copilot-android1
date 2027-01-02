@@ -2,6 +2,12 @@
 
 A real-time Android live-call & meeting assistant built with **Kotlin + Jetpack Compose** that streams fast answers from **Gemini Flash** grounded in your uploaded **resume or reference documents (`PDF`, `DOCX`, `TXT`, `MD`)**.
 
+## What's New in v1.4.2 (Full Detailed Answer Length & HUD Scroll)
+
+- **Higher Token Limits (`gemini-3.5-flash-lite`):** Updated `maxOutputTokens` to `250` (Bullets), `400` (Paragraph), and `1200` (Detailed) so Detailed answers never get cut off.
+- **Distinct Mode Instructions + Detailed Priority Override:** Separate instructions for Bullets (`3–4` crisp bullets), Paragraph (`4–6` sentences), and Detailed (`150–250+` words with opening summary, `5–7` detailed resume-backed bullets, and closing impact/lessons). Detailed mode now explicitly overrides any base "keep it short" / "10–15 seconds" rules.
+- **Smoother Long-Answer UI:** Dynamically expands and scrolls the Floating HUD (`320dp` max capped at `44%` screen height with persistent scrollbar and auto-scroll-to-top per question), fixes HUD drag view target, and keeps `InstantAnswerCard` full-width/unclipped with `80`-line expanded history cards.
+
 ## What's New in v1.4.1 (Custom System Prompt Priority Fix)
 
 - **Stricter Custom Prompt Priority:** Removed conflicting `ALWAYS` / `STRICT PERSONA RULES` / `Format strictly` defaults whenever a custom system prompt is enabled, added explicit `PRIORITY RULE` reinforcement in both text and audio requests, and switched background/question wrappers to neutral phrasing (`REFERENCE BACKGROUND` / `USER QUESTION:`).
@@ -27,7 +33,7 @@ A real-time Android live-call & meeting assistant built with **Kotlin + Jetpack 
 
 ## Install on Android
 
-1. Open **[Releases](../../releases)** and download the latest `CallCopilot-v1.4.1.apk`.
+1. Open **[Releases](../../releases)** and download the latest `CallCopilot-v1.4.2.apk`.
 2. Open the downloaded file and tap **Install** (allow *Install unknown apps* if prompted).
 3. In **Settings**: complete the 4-permission **Setup Checklist**, paste your free [Gemini API key](https://aistudio.google.com/apikey), tap **Test Key**, and set your **Optional role / context** (e.g. `Java / Backend Developer`).
 4. In **Docs**: upload your resume or reference notes (`PDF`, `DOCX`, `TXT`, `MD`).
